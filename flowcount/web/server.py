@@ -137,7 +137,7 @@ class DashboardEngine:
         self._events: deque[dict] = deque(maxlen=EVENTS_KEPT)
         self._history: deque[list] = deque(maxlen=COLUMNS_KEPT)  # [start, in, out]
         self._finished_at = 0.0
-        self._failed_frame: np.ndarray | None = None
+        self._unused_frame: np.ndarray | None = None  # YOLO failed on it, so try it again
 
         # Written by the worker and read by web requests, or the other way
         # round. Always under the lock.
@@ -153,6 +153,7 @@ class DashboardEngine:
         self._no_picture = False
         self._error: str | None = None
         self._finished = False
+        self._incomplete: str | None = None  # why the final counts are too low, if they are
         self.closing = False  # the program is about to end, so the video streams should, too
 
         self._running = False
@@ -165,12 +166,13 @@ class DashboardEngine:
         self._thread.start()
 
     def stop(self) -> None:
+        if self._thread is None or not self._running:
+            return  # not started, or stopped already
         self._running = False
-        if self._thread is not None:
-            self._thread.join(timeout=5.0)
-            if self._thread.is_alive() and not self._finished:  # it waits for a silent camera
-                self._finished = True
-                self.analytics.finish()
+        self._thread.join(timeout=5.0)
+        if self._thread.is_alive() and not self._finished:  # it waits for a silent camera
+            self._finished = True
+            self.analytics.finish()
 
     def _work(self) -> None:
         # A video is played at its own speed. A camera sets the pace itself: waiting here as well
@@ -180,7 +182,9 @@ class DashboardEngine:
             started = time.monotonic()
             problem = None
             try:
-                self.tick()
+                self._load()
+                if self._running:  # or somebody stopped it meanwhile, so leave the files alone
+                    self.tick()
             except Exception as error:  # keep the page alive, and tell its viewers
                 problem = str(error) or type(error).__name__
                 if problem != self._error:
@@ -198,8 +202,6 @@ class DashboardEngine:
         """Process one frame and publish the results."""
         self._use_new_layout()
         if self._finished:
-            if self.analytics.problems:  # the page has to say that the results aren't complete
-                raise self.analytics.problems[0]
             if not self.is_sample or time.monotonic() < self._finished_at + SAMPLE_PAUSE_S:
                 return
             self._start_over()
@@ -207,7 +209,7 @@ class DashboardEngine:
             self._begin()  # may fail, so do it before using up a frame
         assert self.pipeline is not None
 
-        frame = self._failed_frame
+        frame, self._unused_frame = self._unused_frame, None
         if frame is None:
             ok, frame = self.source.read()
             with self._lock:
@@ -216,13 +218,19 @@ class DashboardEngine:
                 if not self.source.is_live:
                     self._finish()
                 return
-        # If this fails, try the same frame of a video again. A camera doesn't wait.
-        self._failed_frame = None if self.source.is_live else frame
         if self.detect_every is None:
             self.detect_every = pick_detect_every(self.detector, frame, self.source.fps)
             self.pipeline.detect_every = self.detect_every
-        result = self.pipeline.process_frame(frame, timestamp=self.source.timestamp)
-        self._failed_frame = None
+        frames_before = self.pipeline.frame_index
+        try:
+            result = self.pipeline.process_frame(frame, timestamp=self.source.timestamp)
+        except Exception as problem:
+            if self.pipeline.frame_index == frames_before and not self.source.is_live:
+                self._unused_frame = frame  # a video waits here until YOLO works again
+            else:
+                with self._lock:
+                    self._incomplete = str(problem) or type(problem).__name__
+            raise
         self._time = self.source.timestamp
         self._remember(result.events)
 
@@ -240,11 +248,14 @@ class DashboardEngine:
             self._last_frame_at = now
             self._seq += 1
 
-    def _begin(self) -> None:
-        """Set everything to zero. Runs on the worker, because it may load the model."""
-        # Load it before opening any file: a typo in its name must not empty old results.
+    def _load(self) -> None:
+        """Before any file is opened: a typo in the model's name must not empty old results."""
         if hasattr(self.detector, "load"):
             self.detector.load()
+
+    def _begin(self) -> None:
+        """Set everything to zero. Runs on the worker, because it may load the model."""
+        self._load()
         exporters = self.open_exporters()
         self.heatmap = HeatmapAccumulator()
         self._heatmap_at = float("-inf")
@@ -289,20 +300,23 @@ class DashboardEngine:
             self.analytics.discard()
         self.analytics = AnalyticsManager()
         self.pipeline = None
-        self._failed_frame = None
+        self._unused_frame = None
         with self._lock:
             self._finished = False
+            self._incomplete = None
 
     def _finish(self) -> None:
         """The video has ended."""
         self._remember(self.analytics.finish())
+        problem = str(self.analytics.problems[0]) if self.analytics.problems else None
         if self._time + 1 / self.source.fps < 0.9 * self.duration:
             ended, whole = how_long(self._time), how_long(self.duration)
-            text = f"{self.source.name} ended after {ended} of {whole}; it may be damaged"
-            self.analytics.problems.append(OSError(text))
+            problem = f"{self.source.name} ended after {ended} of {whole}; it may be damaged"
+            logger.warning(problem)
         self._finished_at = time.monotonic()
         with self._lock:
             self._finished = True
+            self._incomplete = self._incomplete or problem
             self._stats = {**self._stats, "events": list(self._events)}
 
     def _remember(self, events: list[Event]) -> None:
@@ -367,7 +381,7 @@ class DashboardEngine:
 
     def status(self) -> str:
         """warming, ok, no signal, finished or error."""
-        if self._error:
+        if self._error or (self._finished and self._incomplete):
             return "error"
         if self._finished:
             return "finished"
@@ -380,7 +394,7 @@ class DashboardEngine:
         with self._lock:
             return {
                 "status": self.status(),
-                "error": self._error,
+                "error": self._error or (self._incomplete if self._finished else None),
                 "mode": self.mode,
                 "source": self.source.name,
                 "duration": self.duration,
@@ -632,7 +646,8 @@ def main() -> None:
     if not is_private:
         print(f"  Others in your network: http://<the address of this computer>:{args.port}")
     print()
-    if hasattr(signal, "SIGHUP"):  # a closed terminal should save everything, like Ctrl+C
+    # A closed terminal should save everything, like Ctrl+C. After nohup it should do nothing.
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
         signal.signal(signal.SIGHUP, lambda *_: signal.raise_signal(signal.SIGTERM))
 
     class Server(uvicorn.Server):
@@ -644,3 +659,4 @@ def main() -> None:
     config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2)
     with contextlib.suppress(KeyboardInterrupt):
         Server(config).run(sockets=[door])
+    engine.stop()  # uvicorn leaves this out after a second Ctrl+C

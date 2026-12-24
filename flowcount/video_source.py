@@ -20,8 +20,9 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-CAMERAS = ("rtsp://", "rtsps://", "rtmp://", "rtmps://", "rtp://", "srt://", "udp://", "tcp://")
-STREAM_SCHEMES = (*CAMERAS, "http://", "https://")
+STREAM_SCHEMES = tuple(
+    f"{name}://" for name in ("rtsp", "rtsps", "rtmp", "rtmps", "http", "https", "udp", "tcp")
+)
 
 
 class VideoSourceError(OSError):
@@ -189,6 +190,8 @@ class VideoFileSource(VideoSource):
         cap = cv2.VideoCapture(self.path)
         if not cap.isOpened():
             raise VideoSourceError(f"cannot open {_without_password(self.path)}: is it a video?")
+        if not cap.get(cv2.CAP_PROP_FRAME_WIDTH):
+            raise VideoSourceError(f"no picture in {self.name} can be read. It may be damaged")
         return cap
 
     def rewind(self) -> None:
@@ -304,5 +307,5 @@ def _fps(cap: cv2.VideoCapture, name: str, usual: float) -> float:
 def _without_password(address: str) -> str:
     """rtsp://admin:secret@camera/1 -> rtsp://camera/1, for logs, files and the dashboard."""
     address = re.sub(r"(?<=://)[^/]*@", "", address)
-    secret = r"(?i)((?:pas\w*|pwd|token|key|auth|signature)=)[^&/?]*?(?=_[a-z]+=|[&/?]|$)"
+    secret = r"(?i)((?:pas\w*|pwd|psw|token|key|auth|sig\w*)=)[^&/?]*?(?=_[a-z]+=|[&/?]|$)"
     return re.sub(secret, r"\1***", address)

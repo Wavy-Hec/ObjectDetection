@@ -51,7 +51,8 @@ def capture(monkeypatch):
     """Replace OpenCV's capture; returns the class so a test can adjust it."""
 
     class Capture(FakeCapture):
-        properties, requested = {}, {}
+        properties = {cv2.CAP_PROP_FRAME_WIDTH: 640, cv2.CAP_PROP_FRAME_HEIGHT: 480}
+        requested: dict = {}
 
     monkeypatch.setattr(cv2, "VideoCapture", Capture)
     return Capture
@@ -103,6 +104,7 @@ def test_a_wrong_path_says_so(tmp_path, make):
         ),
         ("https://admin:s3cret@cams.example/day.mp4?token=s3cret", "day.mp4?token=***"),
         ("https://cams.example/day.mp4?access_token=s3cret", "day.mp4?access_token=***"),
+        ("https://cams.example/day.mp4?id=7&sig=s3cret", "day.mp4?id=7&sig=***"),
     ],
 )
 def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, shown):
@@ -119,7 +121,7 @@ def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, show
     assert "s3cret" not in str(problem.value)
 
 
-@pytest.mark.parametrize("scheme", ["rtsp", "rtmp", "srt"])
+@pytest.mark.parametrize("scheme", ["rtsp", "rtmp"])
 def test_network_cameras_are_not_taken_for_videos(capture, scheme):
     assert create_video_source(f"{scheme}://camera.example/1").is_live
 
@@ -309,3 +311,11 @@ def test_no_other_thread_closes_the_camera():
     grabber.read()
     grabber.release()
     assert closed_by == ["camera"]
+
+
+def test_a_video_without_a_picture_size_is_an_error(capture, tmp_path):
+    """Badly damaged files can still be opened."""
+    (tmp_path / "day.mp4").touch()
+    capture.properties[cv2.CAP_PROP_FRAME_WIDTH] = 0
+    with pytest.raises(VideoSourceError, match="no picture in day.mp4 can be read"):
+        create_video_source(str(tmp_path / "day.mp4"))

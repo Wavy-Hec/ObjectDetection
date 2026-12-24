@@ -17,7 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from flowcount.analytics import SQLiteExporter
+from flowcount.analytics import CSVExporter, SQLiteExporter
 from flowcount.detector import Detection
 from flowcount.layout import Layout, LineSpec, ZoneSpec
 from flowcount.video_source import VideoSource, VideoSourceError, create_video_source
@@ -43,7 +43,7 @@ def tick(engine, times=1):
 def play(engine):
     """Until the video has ended."""
     engine.tick()
-    while engine.status() != "finished":
+    while not engine._finished:
         engine.tick()
 
 
@@ -548,6 +548,22 @@ def test_a_taken_port_is_noticed_before_anything_starts(monkeypatch):
     assert not parts
 
 
+def test_stopping_while_the_model_loads_leaves_earlier_results_alone(
+    options, tmp_path, blob_detector
+):
+    (tmp_path / "web.csv").write_text("yesterday's counts")
+    loading = threading.Event()
+
+    def load():
+        loading.set()
+        time.sleep(0.3)
+
+    blob_detector.load = load
+    with TestClient(build_app(engine_for(options("--export-csv web.csv")))):
+        assert loading.wait(5)
+    assert (tmp_path / "web.csv").read_text() == "yesterday's counts"
+
+
 def test_an_open_page_does_not_hold_up_the_end(engine):
     tick(engine)
     route = next(r for r in build_app(engine).routes if getattr(r, "path", "") == "/video")
@@ -571,8 +587,23 @@ def test_the_page_says_so_if_something_could_not_be_saved(options):
 
     engine.analytics.exporters[0].close = disk_is_full
     play(engine)
-    with pytest.raises(OSError, match="No space left"):
-        engine.tick()
+    assert (engine.status(), engine.stats()["error"]) == ("error", "No space left on device")
+
+
+def test_rows_that_could_not_be_saved_are_not_forgotten_at_the_end(options, monkeypatch):
+    engine = engine_for(options("--export-csv web.csv"))
+    tick(engine, 10)
+
+    def disk_is_full(*_):
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CSVExporter, "write_tracks", disk_is_full)
+        with pytest.raises(OSError):
+            engine.tick()
+    play(engine)  # there is room again
+    assert engine.stats()["counts"]["in"] == 1
+    assert "No space left" in engine.stats()["error"]
 
 
 def test_a_video_does_not_run_out_while_every_frame_fails(options, blob_detector):
@@ -627,5 +658,4 @@ def test_half_a_video_does_not_pass_for_a_whole_one(options):
     engine = engine_for(options())
     engine.duration = 10.0  # its header says 10 seconds, but there are only 2
     play(engine)
-    with pytest.raises(OSError, match="road.mp4 ended after 2 s of 10 s; it may be damaged"):
-        engine.tick()
+    assert engine.stats()["error"] == "road.mp4 ended after 2 s of 10 s; it may be damaged"

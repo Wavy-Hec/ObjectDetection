@@ -206,3 +206,11 @@ def test_closing_the_database_saves_the_last_rows(tmp_path, one_frame):
     db = sqlite3.connect(tmp_path / "traffic.db")
     assert db.execute("SELECT count(*) FROM tracks").fetchone() == (1,)
     db.close()
+
+
+def test_neither_file_is_emptied_unless_both_can_be_written(tmp_path):
+    (tmp_path / "t.csv").write_text("yesterday's counts")
+    (tmp_path / "t_events.csv").mkdir()  # can't be opened, like a file that Excel is showing
+    with pytest.raises(OSError):
+        CSVExporter(tmp_path / "t.csv")
+    assert (tmp_path / "t.csv").read_text() == "yesterday's counts"

@@ -146,7 +146,9 @@ There is no login.
 
 - The model is loaded before any file is opened, so a typo in its name doesn't empty
   the results of the last run.
-- Ctrl+C, `kill` and a closed terminal all finish the files and print the totals.
+- Ctrl+C, `kill` and a closed terminal all finish the files and print the totals. A second
+  Ctrl+C doesn't interrupt that, a third one does. On Windows, only Ctrl+C works.
+- If you start FlowCount with `nohup`, it goes on when the terminal is closed.
 - Events are written to disk as they happen.
 - In the SQLite database every row has the `run_id` of its run.
 - Clips are named after the time and the event, and never replace each other.
@@ -225,7 +227,7 @@ are treated the same, and so are small and large videos.
 | `MAX_CLIP_S` | 60 | Seconds until a long clip is split |
 | `LONGEST_GAP_S` | 5 | A camera outage longer than this is cut from the saved video |
 | `SAVE_EVERY` | 50 | Frames between writes to the database. Events are written at once |
-| `PATIENCE_S` | 5 | Seconds to wait while another program writes to the database |
+| `PATIENCE_S` | 5 | Seconds to wait while another program holds the database. It waits only once, until a save has worked again |
 | `PROGRESS_EVERY_S` | 5 | Seconds between progress messages |
 
 The pause between two rounds of attempts is one second. With `--live` it grows from 0.5 to
@@ -296,6 +298,12 @@ shows at least the last 15 minutes.
   crosses two lines is in them twice.
 - A line or zone has to be in the picture at least partly. Its name can have 100 characters.
 - A CSV file is replaced by the next run that has the same name.
+- If another program still holds the database when FlowCount ends, the rows that couldn't
+  be saved are lost. FlowCount says so.
+- A video with more than 65 frames a second is saved at a rate with two decimals. MPEG-4
+  can't store more.
+- If YOLO fails, a video in the dashboard waits at that frame and tries again every second.
+  A camera goes on with the next frame.
 - `--trails` leaves out vehicles that have moved less than half the shorter side of their
   box. Each point of a path is the average of 5 positions.
 - The frames per second on the screen are the average of the last 30 frames.

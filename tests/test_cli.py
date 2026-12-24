@@ -505,6 +505,14 @@ def test_a_closed_terminal_costs_no_pictures(road_video, tmp_path, monkeypatch):
     assert (tmp_path / "heat.png").exists() and (tmp_path / "strip.png").exists()
 
 
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="Windows has no SIGHUP")
+def test_nohup_still_works(road_video):
+    """It ignores the signal that a closing terminal sends, so that the count goes on."""
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    flowcount("--input road.mp4")
+    assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+
+
 def test_a_second_ctrl_c_does_not_interrupt_the_saving(road_video, monkeypatch, capsys):
     report = cli.AnalyticsManager.report
 

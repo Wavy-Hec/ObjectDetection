@@ -42,8 +42,8 @@ OVERRIDES = {
 
 
 def at_least_one(text: str) -> int:
-    if int(text) < 1:
-        raise argparse.ArgumentTypeError("should be 1 or more")
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError("should be a whole number, 1 or more")
     return int(text)
 
 

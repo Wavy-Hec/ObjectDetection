@@ -290,7 +290,7 @@ flowcount --input warehouse.mp4 --classes forklift
 
 YOLO11 doesn't know forklifts, so the second command switches to YOLO-World. That model needs another 500 MB, and a GPU to be fast.
 
-You can also use a model you trained yourself. FlowCount then counts everything it knows, unless you add `--classes`:
+You can also use a model you trained yourself. FlowCount then counts everything it knows, unless you add `--classes` or `--preset`:
 
 ```bash
 flowcount --input traffic.mp4 --model my_model.pt
@@ -338,7 +338,7 @@ flowcount-web --input 0 --live
 
 With "Edit lines and zones" you can draw on the picture. Drag the round handles, name each line and zone, and choose which way traffic is allowed to go. When you save, a video is counted again from the beginning. A camera goes on counting, and lines you didn't move keep their count.
 
-Lines and zones are saved in a small file that you can also write by hand. For `traffic.mp4` it is `traffic.layout.yaml`, in the folder you start the command from:
+Lines and zones are saved in a small file that you can also write by hand. For `traffic.mp4` it is `traffic.layout.yaml`, in the folder you start the command from. Videos with the same file name share it, even if they are in different folders:
 
 ```yaml
 frame: [1280, 720]      # the size of the picture the points are on

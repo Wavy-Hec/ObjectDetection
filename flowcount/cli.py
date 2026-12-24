@@ -286,10 +286,9 @@ def run(args: argparse.Namespace) -> None:
                 window = Window()
             else:
                 logger.warning("There is no screen, so no window. (--no-display hides this)")
-        for path in (output, args.export_csv):
-            if path:  # opened to add to it: finds a wrong folder, and keeps what is in the file
-                Path(path).parent.mkdir(parents=True, exist_ok=True)
-                open(path, "ab").close()
+        if output:  # opened to add to it: finds a wrong folder, and keeps what is in the file
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            open(output, "ab").close()
         analytics = build_analytics(args, config, source, layout)
         writer = VideoWriter(output, source.fps, (source.width, source.height)) if output else None
         pipeline = Pipeline(
@@ -440,8 +439,9 @@ def main(argv: list[str] | None = None) -> int:
             raise KeyboardInterrupt
 
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
-        if hasattr(signal, name):  # Windows has no SIGHUP
-            signal.signal(getattr(signal, name), stop)
+        number = getattr(signal, name, None)  # Windows has no SIGHUP
+        if number and signal.getsignal(number) != signal.SIG_IGN:  # nohup ignores it, so do we
+            signal.signal(number, stop)
     try:
         run(args)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error) as problem:

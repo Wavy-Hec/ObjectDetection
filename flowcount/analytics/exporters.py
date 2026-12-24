@@ -60,6 +60,8 @@ class CSVExporter:
         self.path = Path(path)
         self.events_path = self.path.with_name(f"{self.path.name.removesuffix('.csv')}_events.csv")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        for file in self.files:  # can both be written? "a" empties nothing yet
+            open(file, "a").close()
         self._tracks_file = open(self.path, "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._events_file = open(self.events_path, "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._tracks = csv.writer(self._tracks_file)

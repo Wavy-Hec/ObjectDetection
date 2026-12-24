@@ -52,6 +52,7 @@ class VideoWriter:
 
     def close(self) -> None:
         self._out.release()
-        # OpenCV says nothing if the disk is full, but then nobody can open the file.
-        if self.frames_written and not cv2.VideoCapture(str(self.path)).isOpened():
+        # OpenCV doesn't report a full disk. The file then can't be opened, or ends too early.
+        saved = cv2.VideoCapture(str(self.path)).get(cv2.CAP_PROP_FRAME_COUNT)
+        if self.frames_written and saved < self.frames_written:
             raise OSError(f"{self.path} could not be saved completely. Is the disk full?")
