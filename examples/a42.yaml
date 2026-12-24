@@ -1,0 +1,14 @@
+# For this clip of the A42 highway in Oberhausen, Germany, filmed by Frank Vincentz:
+# https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv
+frame: [1270, 720]
+lines:
+  - name: to Duisburg
+    points: [[232, 520], [575, 520]]
+    expect: in
+  - name: to Dortmund
+    points: [[1262, 560], [790, 560]]
+    expect: in
+zones:
+  - name: shoulder
+    points: [[0, 655], [0, 548], [352, 404], [402, 416]]
+    dwell: 10

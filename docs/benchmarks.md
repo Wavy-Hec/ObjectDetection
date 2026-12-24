@@ -1,44 +1,72 @@
-# Benchmarks
+# Measurements
 
-Reproduce any table with [`scripts/bench.py`](../scripts/bench.py).
+## Speed
 
-## Pipeline overhead (no ML model)
+`scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
+whether it has a GPU. These are from a cloud server with 4 CPU cores (Intel Xeon, 2.1 GHz)
+and no GPU. I haven't measured a GPU yet.
 
-Mode A pushes the synthetic traffic scene (640x360, ~9 concurrent tracks)
-through the **real** pipeline — ByteTrack-style tracker, line counter,
-annotation — with a near-free synthetic detector, so it measures everything
-*except* YOLO inference. This is the framework's floor: with a real model,
-detection dominates and these costs are the fixed overhead on top.
-
-Hardware: shared Linux server (x86_64, CPU only), Python 3.11 —
-`python scripts/bench.py --frames 300`
-
-| Configuration | FPS |
-|---|---|
-| full pipeline (annotate + analytics) | 358 |
-| detect every 2nd frame | 506 |
-| detect every 4th frame | 760 |
-| no annotation | 1117 |
-| no annotation, no analytics | 1154 |
-
-Takeaway: tracking + analytics cost well under 1 ms/frame; annotation is the
-largest non-model cost. The pipeline never bottlenecks a real-time feed —
-model inference does, which is what `--detect-every` exists for.
-
-## Real YOLO inference (mode B)
-
-Run on your inference machine (requires the `[yolo]` extra):
+### Everything except YOLO
 
 ```bash
-python scripts/bench.py --models yolo11n.pt yolo11s.pt \
-    --imgsz 640 416 --detect-every 1 2 4 --input your_traffic.mp4 \
-    --out docs/benchmarks-gpu.md
+python scripts/bench.py
 ```
 
-| Model | imgsz | detect every | detect ms | pipeline FPS |
-|---|---|---|---|---|
-| _run mode B to fill this in_ | | | | |
+| Per frame | 10 vehicles | 40 vehicles |
+|---|---|---|
+| Following vehicles | 0.31 ms | 1.69 ms |
+| Counting (a line and a zone) | 0.02 ms | 0.09 ms |
+| Adding to the heatmap | 0.03 ms | 0.10 ms |
+| Drawing, at 1280x720 | 1.14 ms | 1.74 ms |
+| Drawing, at 1920x1080 | 2.15 ms | 2.80 ms |
 
-With `--detect-every N`, the detector runs on every Nth frame and confirmed
-tracks coast on Kalman prediction in between, so display/analytics FPS is
-roughly N x the detection rate with stable IDs.
+Drawing takes the longest, so FlowCount only draws when somebody will see it: in the
+window, in the dashboard, or in a saved video or clip.
+
+### With YOLO
+
+```bash
+python scripts/bench.py --input sample --model yolo11n.pt yolo11s.pt yolo11m.pt --imgsz 640 960 --frames 75
+```
+
+| Model | Picture size | YOLO alone | Every frame | Every 2nd | Every 3rd |
+|---|---|---|---|---|---|
+| yolo11n.pt | 640 | 35 ms | 25 fps | 49 fps | 73 fps |
+| yolo11n.pt | 960 | 56 ms | 15 fps | 30 fps | 42 fps |
+| yolo11s.pt | 640 | 69 ms | 14 fps | 27 fps | 42 fps |
+| yolo11s.pt | 960 | 134 ms | 7 fps | 12 fps | 20 fps |
+| yolo11m.pt | 640 | 166 ms | 6 fps | 11 fps | 18 fps |
+| yolo11m.pt | 960 | 351 ms | 3 fps | 5 fps | 7 fps |
+
+"Every 2nd" and "Every 3rd" are `--detect-every 2` and `3`.
+
+## Counts
+
+This compares FlowCount with counting by eye, on three clips. A vehicle counts by eye when
+its middle crosses the line during the clip. Every tick was compared with the vehicle
+below it on the `--strip`, and the doubtful ones with the video.
+
+| Clip | Direction | By eye | YOLO11n | YOLO11s |
+|---|---|---|---|---|
+| I-580, 45 seconds | eastbound | 35 | 35 | 35 |
+| | westbound | 34 | 33 (1 missed) | 34 |
+| A1, 28 seconds | oncoming | 41 | 39 (2 missed) | 41 (1 missed, 1 too many) |
+| | leaving | 21 | 20 (1 missed) | 22 (1 too many) |
+| A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
+| | to Dortmund | 16 | 16 | 16 |
+
+The first clip comes with FlowCount. The other two are linked in the README, and their
+lines are in [examples](../examples). To make the strips yourself:
+
+```bash
+flowcount --input sample --strip runs/i580.jpg
+flowcount --input a1.ogv --layout examples/a1.yaml --strip runs/a1.jpg
+flowcount --input a42.ogv --layout examples/a42.yaml --strip runs/a42.jpg
+```
+
+What went wrong with YOLO11s on the A1:
+
+- A truck with a trailer looked like two trucks for a moment, right on the line. It was
+  counted twice.
+- The white load of another truck was taken for a car and counted. It also hid the red car
+  behind it, which was missed.
