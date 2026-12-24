@@ -501,6 +501,7 @@ The dashboard also takes `--input`, `--layout`, `--config`, the two exports, and
 | What you see | What to do |
 |---|---|
 | The count is too low | Save a `--strip` to see what was missed. Then try a larger model, or a line where vehicles look larger |
+| A parked vehicle is counted again and again | Don't draw the line through parked vehicles. Their boxes jump when something drives past in front |
 | One vehicle is counted twice | Move the line to where the vehicle has only one box. A truck and its trailer can look like two vehicles for a moment |
 | Nothing is counted | The middle of each box has to cross the line. Look for the yellow line in the picture |
 | Very fast vehicles are missed | Don't use `--detect-every`, and film along the road rather than from the side |

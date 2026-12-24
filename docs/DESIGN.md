@@ -66,15 +66,24 @@ A vehicle is counted when the middle of its box is past the line by a tenth of t
 box's shorter side (`analytics/line_counter.py`). Boxes tremble by a pixel or two.
 Without this margin, a bus waiting on the line would be counted in, out, in, out.
 
-- To be counted a second time, on its way back, its whole box has to be across the
-  line. If something hides part of a waiting vehicle, its box jumps by much more than
+- A vehicle can be counted again on its way back, but only after it has left the line
+  behind: its whole box has to be clear of the line, and in another place than when it was
+  counted. If something hides part of a waiting vehicle, its box jumps by much more than
   it trembles.
+- It is in another place when less than half of its box is where it was (`is_elsewhere` in
+  `boxes.py`). A vehicle that drives away from a low camera gets smaller, and its box stays
+  inside the old one. So a box with less than a quarter of its former area is in another
+  place, too.
 - A vehicle is only shown after three detections, and a fast one may have crossed by
   then. So the line goes back to where the vehicle was first detected.
 - Driving around the end of a line is not crossing it.
 
 A truck with a trailer can look like two trucks to YOLO for a moment. If that happens
 right on the line, it is counted twice.
+
+A vehicle that is parked on the line can be counted many times. When others drive past in
+front of it, it gets a new number, or only its front or its rear can be seen for a while.
+Draw the line where nobody parks.
 
 ## Timing stays in a zone
 
@@ -86,12 +95,9 @@ One stay has to count as one visit. Parked vehicles need some extra rules for th
 
 - A vehicle enters or leaves only when YOLO sees it there. While it is hidden, the tracker
   can only guess where it is.
-- To leave, it also has to have moved: less than half of its box may still be where it was.
-  When a truck passes in front of a parked car, only the car's roof can be seen, and the
-  lower edge of that box may be outside.
-- A vehicle that drives away from a low camera gets smaller, and its box stays inside the
-  old one. So it has also left when three sides of its box have moved. Something in front
-  of a parked car moves only one side or two.
+- To leave, it also has to be in another place than where it stood, by the same rule as for
+  lines. When a truck passes in front of a parked car, only the car's roof can be seen, and
+  the lower edge of that box may be outside.
 - A parked vehicle may be hidden for up to 10 seconds. One that was moving when it was
   last seen has left after `max_age` frames.
 - If a vehicle is first seen in the same place as one that is already there, it is taken
@@ -203,6 +209,7 @@ are treated the same, and so are small and large videos.
 |---|---|---|
 | `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. The same goes for bicycles and motorcycles |
 | `FEET_BELOW_BIKE` | 0.1 | How far a rider's feet may be below the box of the bike |
+| `PARKED_AFTER` | 30 | A bike is parked if nobody was on it this many detections ago, and it was in the same place, to within a tenth of its size |
 | `RIDER_INSIDE` | 0.7 | If YOLO sees only the rider or only the bike, this much of that box has to be inside the box around both |
 | `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side for the second match, for every frame since YOLO last looked. With `--detect-every 3` that is 0.9 |
 | `DETECTION_ERROR` | 0.03 | How far off a detected box usually is |
@@ -211,8 +218,8 @@ are treated the same, and so are small and large videos.
 | `LINE_MARGIN` | 0.1 | How far past the line counts as crossed |
 | `FORGET_AFTER_FRAMES` | 300 | Frames until a line forgets a vehicle it no longer sees. If `max_age` is longer, that counts |
 | `EXIT_MARGIN` | 0.1 | How far outside a zone counts as left |
-| `SAME_PLACE` | 0.5 | A vehicle in a zone hasn't moved while this much of its box is where it was. Two boxes are in the same place if this much of one is inside the other |
-| `SIDE_MOVED` | 0.2 | How far a side of its box has to be from where it was to count as moved, as a fraction of its size |
+| `SAME_PLACE` | 0.5 | A vehicle hasn't moved while this much of its box is where it was. Two boxes are in the same place if this much of one is inside the other |
+| `FARTHER_AWAY` | 0.25 | A vehicle has also moved if its box has less than this share of its former area |
 | `SAME_VEHICLE` | 0.8 | Two vehicles in a zone that can both be seen are one only if this much of one box is inside the other. For trucks and buses `SAME_PLACE` is enough |
 | `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it stood |
 | `CLOCK_WAS_SET_S` | 3600 | More seconds than this between two frames don't count as a stay: somebody has set the computer's clock |
@@ -281,8 +288,8 @@ shows at least the last 15 minutes.
   half only the surest is kept.
 - Unknown names in `config.yaml` or a layout file are errors.
 - A person counts as the rider of a bicycle or motorcycle when the middle of their box is
-  over it, their head is above it and their feet are on it. So somebody who walks past
-  right behind a parked bike can be taken for its rider for a moment.
+  over it, their head is above it and their feet are on it. If the bike is parked, they are
+  only walking past.
 - A strip shows at most 300 rows for all lines together.
 - The heatmap shows the square root of the time. A place with half the heat of the hottest
   one was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3%

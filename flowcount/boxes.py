@@ -10,6 +10,16 @@ from collections.abc import Sequence
 
 import numpy as np
 
+# A vehicle hasn't moved while at least this much of its box lies where it was. The box of a
+# parked car changes a lot: a truck passing in front hides half of it, or YOLO draws it
+# around the trailer as well.
+SAME_PLACE = 0.5
+
+# A vehicle that drives away from a low camera gets smaller, and its box stays inside the
+# old one. So it has also moved if its box has less than this share of its former area. If
+# something hid so much of a parked car, YOLO wouldn't find it.
+FARTHER_AWAY = 0.25
+
 
 def overlaps(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Overlap of every box in ``a`` (rows) with every box in ``b`` (columns)."""
@@ -37,6 +47,12 @@ def share_inside(box: Sequence[float], place: Sequence[float]) -> float:
     height = min(box[3], place[3]) - max(box[1], place[1])
     area = (box[2] - box[0]) * (box[3] - box[1])
     return max(0.0, width) * max(0.0, height) / area if area > 0 else 0.0
+
+
+def is_elsewhere(box: Sequence[float], place: Sequence[float]) -> bool:
+    """Has a vehicle moved away from this place, or does only something hide a part of it?"""
+    area, before = ((b[2] - b[0]) * (b[3] - b[1]) for b in (box, place))
+    return share_inside(box, place) < SAME_PLACE or area < FARTHER_AWAY * before
 
 
 def grow(boxes: np.ndarray, by: float) -> np.ndarray:

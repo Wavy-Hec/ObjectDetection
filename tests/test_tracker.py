@@ -387,3 +387,20 @@ def test_somebody_who_walks_past_a_cyclist_is_not_a_part_of_them():
     for _ in range(3):
         tracks = tracker.update([walker])
     assert [(t.id, t.class_label) for t in tracks] == [(2, "person")]
+
+
+@pytest.mark.parametrize("step", [2, 4])
+def test_somebody_who_walks_behind_parked_bikes_is_not_a_rider(step):
+    tracker, seen = Tracker(), {}
+    bikes = [make_det([300 + 34 * i, 110, 330 + 34 * i, 170], "bicycle", 0.8) for i in range(5)]
+    for x in range(0, 600, step):
+        for t in tracker.update([*bikes, make_det([x, 50, x + 40, 165], "person", 0.8)]):
+            seen.setdefault(t.id, set()).add(t.class_label)
+    assert sorted(map(sorted, seen.values())) == [["bicycle"]] * 5 + [["person"]]
+
+
+def test_a_cyclist_at_a_red_light_is_still_one():
+    tracker = Tracker()
+    for i in range(100):
+        tracks = tracker.update(rider(100 + 5 * min(i, 20)))
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "bicycle")]

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from flowcount.boxes import grow, overlap, overlaps, share_inside
+from flowcount.boxes import grow, is_elsewhere, overlap, overlaps, share_inside
 
 BOX = [0, 0, 20, 10]
 
@@ -35,3 +35,17 @@ def test_share_inside():
 
 def test_grow_pushes_every_side_outwards():
     assert grow(np.array([[10.0, 10.0, 20.0, 30.0]]), 0.5).tolist() == [[5, 0, 25, 40]]
+
+
+@pytest.mark.parametrize(
+    ("box", "expected"),
+    [
+        ([100, 100, 200, 150], False),  # it stands there
+        ([130, 100, 230, 150], False),  # moved a little
+        ([100, 100, 200, 125], False),  # its lower half is hidden
+        ([160, 100, 260, 150], True),  # moved by more than half its length
+        ([130, 100, 170, 120], True),  # farther away
+    ],
+)
+def test_is_elsewhere(box, expected):
+    assert is_elsewhere(box, [100, 100, 200, 150]) is expected

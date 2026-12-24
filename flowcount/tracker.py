@@ -54,6 +54,10 @@ BIKES = ("bicycle", "motorcycle")
 # Anybody with their feet lower than that is standing in front of it.
 FEET_BELOW_BIKE = 0.1
 
+# A bike is parked if nobody was on it this many detections ago, and it was in the same
+# place, to within a tenth of its size. People near it are only walking past.
+PARKED_AFTER = 30
+
 # When YOLO sees only the rider or only the bike, that box is much smaller than the one
 # around both. It belongs to them if this much of it lies inside.
 RIDER_INSIDE = 0.7
@@ -296,10 +300,10 @@ class Tracker:
     def _one_box_each(self, detections: list[Detection]) -> list[Detection]:
         """Where YOLO drew several boxes on one vehicle, make it one."""
         people = [d for d in detections if d.class_label == "person"]
-        bikes = [d for d in detections if d.class_label in BIKES]
+        bikes = [d for d in detections if d.class_label in BIKES and not self._is_parked(d)]
         single: list[Detection] = []
         for det in detections:
-            if det.class_label in BIKES:
+            if det in bikes:
                 rider = next((person for person in people if _Rider.fits(person, det)), None)
                 single.append(_Rider(det, rider) if rider else det)
             elif not (det.class_label == "person" and any(_Rider.fits(det, b) for b in bikes)):
@@ -315,6 +319,18 @@ class Tracker:
             ):
                 kept.append(det)
         return kept
+
+    def _is_parked(self, bike: Detection) -> bool:
+        """Has it been standing here for a while with nobody on it?"""
+        x1, y1, x2, y2 = bike.bbox
+        # With somebody on it, the middle of the box was higher.
+        middle, near = np.array([x1 + x2, y1 + y2]) / 2, 0.1 * min(x2 - x1, y2 - y1)
+        return any(
+            obj.label[0] in BIKES
+            and len(obj.history) >= PARKED_AFTER
+            and all(np.hypot(*(middle - obj.history[i])) < near for i in (-PARKED_AFTER, -1))
+            for obj in self.followed
+        )
 
     def _match(
         self, detections: list[Detection], tracks: list[_Followed], frames: int

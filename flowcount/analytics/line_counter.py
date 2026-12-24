@@ -1,9 +1,9 @@
 """Counting lines: how many vehicles went across, each way.
 
 A vehicle is counted when the middle of its box has clearly left the line behind.
-A box moves by a pixel or two even when the vehicle stands still. Without a margin, a
-bus waiting on the line would be counted in and out again for as long as it waits. For the same
-reason it counts as going back only when its whole box is back across the line.
+A box moves by a pixel or two even when the vehicle stands still. Without a margin,
+a bus waiting on the line would be counted in and out again for as long as it waits.
+For the same reason a vehicle is only counted again after it has left the line behind.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from collections import defaultdict
 
 import numpy as np
 
+from ..boxes import is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, orient, segments_intersect
 
@@ -62,7 +63,7 @@ class LineCrossingCounter(Analyzer):
         # track_id -> (center, side) when first seen, then whenever it is clear of the line
         self._last_clear: dict[int, tuple[Point, str]] = {}
         self._last_seen: dict[int, int] = {}  # track_id -> frame_index
-        self._counted: set[int] = set()  # track ids
+        self._counted: dict[int, list[float]] = {}  # track_id -> its box when it was counted
         self.forget_after = self.FORGET_AFTER_FRAMES
         self._alert_until_frame = -1
         self._frame_index = 0
@@ -103,9 +104,12 @@ class LineCrossingCounter(Analyzer):
                     continue
                 before = (origin, "in" if offset > 0 else "out")
                 self._last_clear[track.id] = before
-            goes_back = track.id in self._counted and side != before[1]
-            enough = self._reach(track) if goes_back else LINE_MARGIN * box_size(track)
-            if abs(distance) < enough:
+            if counted_at := self._counted.get(track.id):
+                if abs(distance) >= self._reach(track) and is_elsewhere(track.bbox, counted_at):
+                    del self._counted[track.id]  # it has left the line behind, and may come back
+                elif side != before[1]:
+                    continue  # it still stands there, and something hides a part of it
+            if abs(distance) < LINE_MARGIN * box_size(track):
                 continue  # on the line: wait until it is clearly on one side
             self._last_clear[track.id] = (center, side)
             if before[1] == side:
@@ -113,7 +117,7 @@ class LineCrossingCounter(Analyzer):
             if not segments_intersect(before[0], center, self.p1, self.p2):
                 continue  # changed sides by driving around the end of the line
 
-            self._counted.add(track.id)
+            self._counted[track.id] = track.bbox
             self.counts[side][track.class_label] += 1
             events.append(self._event("line_cross", track, side, ctx))
             if self.expected_direction and side != self.expected_direction:
@@ -125,15 +129,11 @@ class LineCrossingCounter(Analyzer):
             if ctx.frame_index - seen > self.forget_after:
                 del self._last_seen[tid]
                 self._last_clear.pop(tid, None)
-                self._counted.discard(tid)
+                self._counted.pop(tid, None)
         return events
 
     def _reach(self, track) -> float:
-        """How far a vehicle's box extends from its center toward the line.
-
-        When something half hides a waiting vehicle, its box jumps by much more
-        than it trembles, so a margin is not enough for one that was just counted.
-        """
+        """How far a vehicle's box extends from its center toward the line."""
         x1, y1, x2, y2 = track.bbox
         across, down = abs(self.p2[0] - self.p1[0]), abs(self.p2[1] - self.p1[1])
         return ((x2 - x1) * down + (y2 - y1) * across) / 2 / float(np.hypot(across, down))

@@ -244,3 +244,13 @@ def test_a_waiting_bus_seen_from_the_side_is_counted_once(make_track, make_ctx):
     for i, box in enumerate([[400, 100, 710, 160], whole, half_hidden] + [whole, half_hidden] * 9):
         counter.update(make_ctx([make_track(1, box, "bus")], i))
     assert counter.total_in + counter.total_out == 1
+
+
+def test_a_truck_that_drives_in_and_out_again_is_counted_both_ways(make_track, make_ctx):
+    """On its way back its upper edge stays above the line until it is out of the picture."""
+    counter = LineCrossingCounter((0, 400), (1280, 400))
+    near, far = [350, 250, 930, 720], [600, 300, 680, 390]
+    way = [[a + (b - a) * i / 10 for a, b in zip(near, far, strict=True)] for i in range(11)]
+    for i, box in enumerate(way + way[::-1]):
+        counter.update(make_ctx([make_track(1, box, "truck")], i))
+    assert (counter.total_out, counter.total_in) == (1, 1)

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from ..boxes import share_inside
+from ..boxes import SAME_PLACE, is_elsewhere, share_inside
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
 
@@ -29,20 +29,9 @@ from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
 # shorter side (the same idea, and the same value, as a line's margin).
 EXIT_MARGIN = 0.1
 
-# A vehicle hasn't moved while at least this much of its box lies where it was, and two
-# boxes are in the same place if this much of one lies inside the other. The box of a
-# parked car changes a lot: a truck passing in front hides half of it, or YOLO draws it
-# around the trailer as well.
-SAME_PLACE = 0.5
-
-# A vehicle that drives away from a low camera gets smaller, and its box stays inside the
-# old one. So it has also driven off when three sides of the box have moved by more than
-# this fraction of its size. Something in front of a parked car moves only one or two.
-SIDE_MOVED = 0.2
-
-# Two vehicles that can both be seen are one only if this much of one box lies inside the
-# other. In a row of parked cars, each box covers half of the next. For trucks and buses
-# SAME_PLACE is enough, because YOLO may see a truck and its trailer apart.
+# Two boxes that can be seen at the same time are one vehicle only if this much of one lies
+# inside the other. SAME_PLACE isn't enough for that: in a row of parked cars, each box
+# covers half of the next.
 SAME_VEHICLE = 0.8
 
 # A vehicle that was standing may be hidden for as long as it has stood there, but for
@@ -70,18 +59,6 @@ class _Visit:
     numbers: dict[int, int] = field(default_factory=dict)  # track id -> last seen in this frame
     alerted: bool = False
 
-    def has_moved(self, track) -> bool:
-        """Seen somewhere else. That it is expected somewhere else is not enough."""
-        return track.time_since_update == 0 and share_inside(track.bbox, self.place) < SAME_PLACE
-
-    def has_driven_off(self, track) -> bool:
-        """It has moved, or it is farther away and its box still lies inside the old one."""
-        x1, y1, x2, y2 = self.place
-        sizes = (x2 - x1, y2 - y1) * 2
-        sides = zip(track.bbox, self.place, sizes, strict=True)
-        moved = sum(abs(now - then) > SIDE_MOVED * size for now, then, size in sides)
-        return self.has_moved(track) or (track.time_since_update == 0 and moved >= 3)
-
     def shares_place(self, box: Sequence[float]) -> float:
         """How much of a box lies where this vehicle is, or the other way round."""
         return max(
@@ -93,7 +70,8 @@ class _Visit:
         passed = ctx.timestamp - self.last_seen
         if 0 < passed < CLOCK_WAS_SET_S:
             self.stay += passed
-        if self.has_moved(track):
+        # Not is_elsewhere(): without its trailer, the box of a parked truck is much smaller, too.
+        if track.time_since_update == 0 and share_inside(track.bbox, self.place) < SAME_PLACE:
             self.place, self.stood_since = track.bbox, self.stay
         self.last_seen, self.last_seen_frame, self.box = ctx.timestamp, ctx.frame_index, track.bbox
         self.numbers[track.id] = ctx.frame_index
@@ -163,7 +141,11 @@ class Zone(Analyzer):
                     self.visits += 1
                     events.append(self._event("zone_enter", visit))
 
-            has_left = depth < -EXIT_MARGIN * box_size(track) and visit.has_driven_off(track)
+            has_left = (
+                depth < -EXIT_MARGIN * box_size(track)
+                and track.time_since_update == 0  # seen there, and not only expected
+                and is_elsewhere(track.bbox, visit.place)
+            )
             visit.see(track, ctx)
             if has_left:
                 del visit.numbers[track.id]
@@ -201,10 +183,12 @@ class Zone(Analyzer):
         if not others:
             return None
         best = max(others, key=lambda visit: visit.shares_place(first))
+
         seen_now = {t.id for t in ctx.tracks if t.time_since_update == 0}
-        may_be_in_parts = {"truck", "bus"} & {track.class_label, best.class_label}
-        both_seen = seen_now & best.numbers.keys() and not may_be_in_parts
-        needed = SAME_VEHICLE if both_seen else SAME_PLACE
+        both_seen = not seen_now.isdisjoint(best.numbers)
+        # YOLO may see a truck and its trailer as two.
+        has_trailer = not {"truck", "bus"}.isdisjoint((track.class_label, best.class_label))
+        needed = SAME_VEHICLE if both_seen and not has_trailer else SAME_PLACE
         return best if best.shares_place(first) >= needed else None
 
     def _close(self, visit: _Visit) -> Event:
