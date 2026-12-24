@@ -31,7 +31,7 @@ Then install FlowCount:
 pip install -e ".[yolo,web]"
 ```
 
-It also runs [in Docker](docs/docker.md). There are untested notes for an [NVIDIA Jetson](docs/jetson.md).
+If you use conda, `conda env create -f environment.yml` installs all of this into an environment called `flowcount`. It also runs [in Docker](docs/docker.md), and there are untested notes for an [NVIDIA Jetson](docs/jetson.md).
 
 ## Try it
 

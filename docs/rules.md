@@ -200,8 +200,12 @@ These are for `--learn-layout`.
 - A sign stays red for 8 seconds after a wrong-way driver.
 - The chart of a camera shows at least the last 15 minutes.
 - A line or zone has to be in the picture at least partly. Its name can have 100 characters.
-- If YOLO fails, a video waits at that frame and tries again every second. A camera goes on
-  with the next frame.
+- If YOLO fails on a frame, that frame is skipped. A video then ends with an error message,
+  because its counts are incomplete.
+- If the computer's clock is set back, crossings are added to the latest column of the chart until
+  the clock has caught up.
+- When you stop the dashboard, it waits up to 2 seconds for open pages, and up to 5 seconds for the
+  frame it is working on.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -210,7 +214,11 @@ These are for `--learn-layout`.
 | `HEATMAP_EVERY_S` | 2 | Seconds between updates of the heatmap |
 | `NO_SIGNAL_AFTER_S` | 5 | Seconds without a frame until the page says that there is no signal |
 | `SAMPLE_PAUSE_S` | 5 | Seconds until the sample clip starts again |
+| `RETRY_AFTER_S` | 1 | Seconds until the next try after an error |
+| `STATS_EVERY_S` | 0.2 | Seconds between updates of the numbers on the page |
+| `CHECK_FOR_PICTURE_S` | 0.02 | Seconds between checks for a new picture to send |
 | `EVENTS_KEPT` | 30 | Events in the list |
-| `COLUMN_SECONDS` | 5, 10, 30, 60, 300, 600, 1800, 3600 | Possible lengths of a column in the chart. A video gets the first that makes 20 columns or fewer |
+| `COLUMN_SECONDS` | 5, 10, 30, 60, 300, 600, 1800, 3600 | Possible lengths of a column in the chart. A video gets the first that makes `MAX_VIDEO_COLUMNS` or fewer |
+| `MAX_VIDEO_COLUMNS` | 20 | Most columns in the chart of a video, unless it is longer than 20 hours |
 | `CAMERA_COLUMN_S` | 60 | The length for a camera |
 | `COLUMNS_KEPT` | 60 | Columns in the chart |

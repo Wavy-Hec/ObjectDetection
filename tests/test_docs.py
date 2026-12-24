@@ -15,7 +15,7 @@ import flowcount
 from flowcount import cli
 from flowcount.analytics import AlertWebhook
 from flowcount.layout import Layout
-from flowcount.web import server
+from flowcount.web import server, stats
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -33,7 +33,7 @@ def numbers_in_the_code():
             for name, value in vars(place).items():
                 if name[0].isupper() and name.isupper() and isinstance(value, int | float):
                     found[name] = value
-    return {**found, "COLUMN_SECONDS": server.COLUMN_SECONDS, "PAUSES_S": AlertWebhook.PAUSES_S}
+    return {**found, "COLUMN_SECONDS": stats.COLUMN_SECONDS, "PAUSES_S": AlertWebhook.PAUSES_S}
 
 
 def numbers_on_the_page():

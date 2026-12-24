@@ -1,8 +1,5 @@
-# The dashboard with YOLO on an NVIDIA Jetson with JetPack 6. For JetPack 7 see docs/jetson.md.
-# Not tried on a Jetson yet.
-#
-#   docker build -f Dockerfile.jetson -t flowcount-jetson .
-#   docker run --rm --runtime nvidia -p 127.0.0.1:7860:7860 flowcount-jetson
+# The dashboard with YOLO on an NVIDIA Jetson with JetPack 6. docs/jetson.md explains how to use
+# it. Nobody has tried it on a Jetson yet.
 
 # Has PyTorch and TensorRT for this GPU.
 FROM ultralytics/ultralytics:latest-jetson-jetpack6

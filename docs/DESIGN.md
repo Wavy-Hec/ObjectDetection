@@ -186,9 +186,10 @@ in the picture.
 
 ## The dashboard
 
-`web/server.py` counts on one background thread. After every frame it publishes the picture
-and the numbers, and web requests read only what was published last. Slow viewers can't hold
-up the counting.
+`web/engine.py` counts on one background thread, `web/stats.py` collects the numbers for the
+page, and `web/server.py` answers the browser. After every frame, the picture and the numbers are
+published, and web requests read only what was published last. So slow viewers can't hold up the
+counting.
 
 - For a camera, new lines are used from the next frame on. Lines and zones that weren't moved
   keep their count. A video is counted again from its first frame, and what was exported of

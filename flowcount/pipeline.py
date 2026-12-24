@@ -86,7 +86,7 @@ class Pipeline:
             timestamp = time.time()
 
         detection_ran = self.frame_index % self.detect_every == 0
-        # This comes first because it can fail. The same frame can then be tried again.
+        # Before the frame is counted, because this can fail. The dashboard then skips the frame.
         detections = self.detector.detect(frame) if detection_ran else []
         self.frame_index += 1
         tracks = self.tracker.update(detections) if detection_ran else self.tracker.predict_only()
