@@ -45,7 +45,7 @@ Several things could give one vehicle two numbers, and so two counts:
   bicycle and keep the number. If YOLO misses the rider or the bike for a moment, the other
   one lies inside the box around both, and is taken for a part of it.
 - It is so fast that its box doesn't overlap the last one. After one detection there is no
-  speed to predict with, so both boxes are made larger for the second round.
+  speed to predict with, so both boxes are made larger for the next match.
 - It is occluded for a moment. Just before that, its box gets narrower. From the moment it is
   out of sight, the tracker expects it to keep its size and speed.
 

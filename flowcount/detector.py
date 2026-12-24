@@ -2,14 +2,14 @@
 
 Three kinds of model work:
 
-* YOLO11 (or YOLOv8, YOLO26) knows 80 things: car, truck, person and so on. The
-  list is called COCO, after the pictures the models were trained on.
-* YOLO-World looks for anything you name, such as "forklift". It is much slower,
-  and used only when you ask for something that is not on that list.
-* A model you trained yourself knows whatever you taught it.
+* YOLO11 (or YOLOv8, YOLO26) knows the 80 classes of the COCO dataset: car, truck,
+  person and so on.
+* YOLO-World looks for anything you name, such as "forklift". It is a larger and slower
+  model, so it is used only for classes that are not in COCO.
+* A model you trained yourself knows the classes it was trained on.
 
-YOLO can also export these to other formats, which are faster on some computers:
-OpenVINO, ONNX (.onnx) and TensorRT (.engine). docs/jetson.md is about the last one.
+These can also be exported to OpenVINO, ONNX (.onnx) and TensorRT (.engine), which are
+faster on some computers. docs/jetson.md is about TensorRT.
 """
 
 from __future__ import annotations
@@ -26,8 +26,8 @@ from .boxes import iou
 
 logger = logging.getLogger(__name__)
 
-# torch and ultralytics take seconds to import, so ObjectDetector loads them only
-# when it is first used. Everything else here works without them installed.
+# torch and ultralytics are imported in ObjectDetector.load(), because that takes seconds and
+# the sample clip works without them.
 
 _COCO = (
     "person, bicycle, car, motorcycle, airplane, bus, train, truck, boat, traffic light, "
@@ -42,7 +42,11 @@ _COCO = (
 )
 COCO_CLASSES: set[str] = set(_COCO.split(", "))
 
-# How the name of a model ends: as published, and after an export. OpenVINO makes a folder.
+# YOLO-World can find one object under several names. Boxes that overlap by more than this
+# are one object.
+WORLD_IOU = 0.5
+
+# How the name of a model ends: as published, or after an export. OpenVINO makes a folder.
 _ENDING = r"(\.pt|\.onnx|\.engine|_openvino_model/?)"
 
 
@@ -54,33 +58,35 @@ class Detection:
     class_label: str
     confidence: float  # 0 to 1
     class_id: int = -1
-    mask: np.ndarray | None = None  # its exact outline, with --segmentation
-
-
-def needs_yolo_world(target_classes: set[str] | None) -> bool:
-    """True if any requested class is not one of COCO's 80."""
-    return target_classes is not None and not target_classes <= COCO_CLASSES
+    mask: np.ndarray | None = None  # its exact shape, with --segmentation
 
 
 def is_official(model_name: str) -> bool:
-    """True for the models Ultralytics publishes, such as yolo11n.pt: they all know COCO's 80.
+    """True for a model published by Ultralytics, such as yolo11n.pt, or an export of one.
 
-    An export of one, such as yolo11n.onnx, knows the same.
+    These know exactly the COCO classes.
     """
     return bool(re.fullmatch(rf"yolov?\d+[a-z]?u?(-seg)?{_ENDING}", Path(model_name).name.lower()))
 
 
-def keep_most_confident(detections: list[Detection], max_iou: float = 0.5) -> list[Detection]:
-    """If boxes overlap by more than this, keep only the most confident one of any class."""
+def keep_most_confident(detections: list[Detection]) -> list[Detection]:
+    """Of boxes that overlap by more than WORLD_IOU, keep the most confident, of any class."""
     kept: list[Detection] = []
-    for found in sorted(detections, key=lambda d: -d.confidence):
-        if all(iou(found.bbox, other.bbox) <= max_iou for other in kept):
-            kept.append(found)
+    for det in sorted(detections, key=lambda d: -d.confidence):
+        if all(iou(det.bbox, other.bbox) <= WORLD_IOU for other in kept):
+            kept.append(det)
     return kept
 
 
-# YOLO-World reads its class names as text, and a single word like "pen" is
-# ambiguous. A longer description gives far fewer false alarms.
+def _half_precision() -> dict:
+    """The option for half precision. Newer versions of ultralytics renamed half to quantize."""
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    return {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+
+
+# YOLO-World reads its class names as text. Words that can mean several things are sent as a
+# longer description.
 WORLD_CLASS_PROMPTS = {
     # Tools
     "screwdriver": "screwdriver tool with handle",
@@ -118,7 +124,7 @@ class ObjectDetector:
 
     DEFAULT_WORLD_MODEL = "yolov8x-worldv2.pt"
 
-    # YOLO-World is often sure of boxes that are wrong, so ask for more confidence.
+    # The lowest confidence used with YOLO-World.
     DEFAULT_WORLD_CONFIDENCE = 0.35
 
     def __init__(
@@ -136,28 +142,26 @@ class ObjectDetector:
     ):
         """
         Args:
-            model_name: Weights file, e.g. yolo11n.pt (fastest) to yolo11x.pt
-                (most accurate), or one you trained. The official ones are
-                downloaded on first use. Or a model exported by YOLO.
-            conf_threshold: Drop boxes YOLO is less sure of than this. Raised to
-                0.35 for YOLO-World.
-            img_size: The picture is shrunk to this size for YOLO. Bigger finds
-                smaller vehicles, and is slower. Most exports have one fixed size.
+            model_name: From yolo11n.pt (fastest) to yolo11x.pt (most accurate), a
+                model you trained, or an exported one. Official models are
+                downloaded on first use.
+            conf_threshold: Drop boxes with a lower confidence than this. For
+                YOLO-World it is at least DEFAULT_WORLD_CONFIDENCE.
+            img_size: Frames are shrunk to this size for YOLO. A larger size finds
+                smaller vehicles but is slower. Most exports have one fixed size.
             use_segmentation: Also find the exact shape of each object (not with
                 YOLO-World).
-            target_classes: Classes to look for; None means all the model knows.
+            target_classes: Classes to look for. None means all the model knows.
                 With an official model, any name outside COCO switches to YOLO-World.
-            use_half: Half precision on a GPU: about as accurate, and faster. An
-                exported model keeps the precision it was exported with.
+            use_half: Half precision, only on a GPU. An exported model keeps the
+                precision it was exported with.
             device: "auto" (a GPU if there is one), "cpu", "cuda" or "cuda:1".
-            min_box_size: Drop boxes narrower or lower than this; they are mostly
-                noise. In pixels of a 1280x720 picture, and in proportion for
-                other sizes.
-            nms_iou: If two boxes of one class overlap more than this, keep only
-                the more confident one.
-            strict_classes: What to do if a model you trained doesn't know one of
-                the ``target_classes``: raise an error, or (False) look for
-                everything it does know.
+            min_box_size: Drop boxes narrower or lower than this, in pixels of a
+                1280x720 frame. It is scaled for other sizes.
+            nms_iou: If two boxes of one class overlap more than this, keep the
+                more confident one.
+            strict_classes: Raise an error if a model you trained doesn't know all
+                ``target_classes``. If False, look for everything it knows instead.
         """
         self.target_classes = target_classes
         self.img_size = img_size
@@ -165,8 +169,8 @@ class ObjectDetector:
         self.nms_iou = nms_iou
         self.strict_classes = strict_classes
         self.is_world_model = "world" in Path(model_name).name.lower()
-        if needs_yolo_world(target_classes) and is_official(model_name):
-            unknown = (target_classes or set()) - COCO_CLASSES
+        unknown = (target_classes or set()) - COCO_CLASSES
+        if unknown and is_official(model_name):
             logger.info("YOLO doesn't know %s, so using YOLO-World", ", ".join(sorted(unknown)))
             model_name = self.DEFAULT_WORLD_MODEL
             self.is_world_model = True
@@ -190,97 +194,109 @@ class ObjectDetector:
         self._label_of_prompt: dict[str, str] = {}  # YOLO-World description -> short name
 
     def load(self) -> None:
-        """Load YOLO now rather than on the first frame. It may have to download the weights."""
+        """Load the model, and download it first if necessary."""
         if self.model is not None:
             return
         try:
             import torch
             from ultralytics import YOLO
-            from ultralytics.cfg import DEFAULT_CFG_DICT
         except ImportError as missing:
             raise RuntimeError(
-                'real video needs YOLO, which is not installed: pip install -e ".[yolo]"'
+                'YOLO is not installed. Install it with: pip install -e ".[yolo]"'
             ) from missing
 
-        model = YOLO(self.model_name)
-        exported = isinstance(model.model, str | Path)  # not loaded yet, only its name is known
-        if exported and self.is_world_model:
-            raise ValueError("YOLO-World only works as a .pt file, not as an exported one")
-        if self.is_world_model and self.target_classes:
-            prompts = {WORLD_CLASS_PROMPTS.get(c, c): c for c in sorted(self.target_classes)}
-            self._label_of_prompt = prompts
-            model.set_classes(list(prompts))
+        try:
+            model = YOLO(self.model_name)
+        except FileNotFoundError:
+            raise ValueError(f"no such model: {self.model_name}") from None
+        # YOLO opens an exported model later. Until then, model.model is only its path.
+        is_exported = isinstance(model.model, str | Path)
 
-        elif self.target_classes:
-            known = {name.lower() for name in model.names.values()}
-            unknown = self.target_classes - known
-            if unknown and self.strict_classes:
-                raise ValueError(
-                    f"{self.model_name} doesn't know {', '.join(sorted(unknown))}. "
-                    f"It knows {', '.join(sorted(model.names.values()))}"
-                )
-            if known != COCO_CLASSES and not self.strict_classes:
-                self.target_classes = None  # trained for something else: look for all of it
-
-        if self.device in (None, "", "auto"):
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        if self.device.startswith("cuda") and not torch.cuda.is_available():
-            raise RuntimeError(
-                "PyTorch can't use an NVIDIA GPU here. See https://pytorch.org/get-started/locally/"
-            )
-        if self.device == "cpu" and self.model_name.endswith(".engine"):
-            raise RuntimeError(f"{self.model_name} only runs on an NVIDIA GPU")
-        if not exported:
-            model.to(self.device)
-        if self.device == "cpu" and re.search(rf"\d[lx]u?(-seg)?{_ENDING}$", self.model_name):
-            logger.warning("%s will be slow without a GPU; try yolo11n.pt", self.model_name)
-
+        self.device = self._choose_device(torch.cuda.is_available())
         self._options = {
             "imgsz": self.img_size,
             "conf": self.conf_threshold,
             "iou": self.nms_iou,
-            "retina_masks": self.use_segmentation,  # outlines that line up with the picture
+            "retina_masks": self.use_segmentation,  # masks as large as the frame
             "verbose": False,
         }
-        if self.target_classes is not None and not self.is_world_model:
-            self._options["classes"] = [
-                i for i, name in model.names.items() if name.lower() in self.target_classes
-            ]
-        if exported:
-            self._options["device"] = self.device  # there is no to() for these
+        if is_exported:
+            if self.is_world_model:
+                raise ValueError("YOLO-World only works as a .pt file, not as an exported one")
+            self._options["device"] = self.device  # to() only works with .pt files
             self._try_out(model)
-        elif self._use_half and self.device.startswith("cuda"):
-            # Newer ultralytics versions renamed half=True to quantize=16.
-            half = {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
-            self._options.update(half)
+        else:
+            model.to(self.device)
+            if self._use_half and self.device.startswith("cuda"):
+                self._options.update(_half_precision())
+        if self.is_world_model:
+            self._set_prompts(model)
+        else:
+            self._choose_classes(model.names)
 
         self.model = model
-        logger.info(
-            "Loaded %s on %s, looking for %s",
-            self.model_name,
-            self.device,
-            ", ".join(sorted(self.target_classes or model.names.values())),
-        )
+        classes = ", ".join(sorted(self.target_classes or model.names.values()))
+        logger.info("Loaded %s on %s, looking for %s", self.model_name, self.device, classes)
+
+    def _choose_device(self, has_gpu: bool) -> str:
+        device = self.device
+        if device == "auto":
+            device = "cuda" if has_gpu else "cpu"
+        if device.startswith("cuda") and not has_gpu:
+            raise RuntimeError(
+                "PyTorch can't use an NVIDIA GPU here. See https://pytorch.org/get-started/locally/"
+            )
+        if device == "cpu" and self.model_name.endswith(".engine"):
+            raise RuntimeError(f"{self.model_name} only runs on an NVIDIA GPU")
+        # The two largest sizes, such as yolo11l.pt and yolo11x-seg.onnx.
+        if device == "cpu" and re.search(rf"\d[lx]u?(-seg)?{_ENDING}$", self.model_name):
+            logger.warning("%s will be slow without a GPU; try yolo11n.pt", self.model_name)
+        return device
+
+    def _set_prompts(self, model: Any) -> None:
+        """Tell YOLO-World what to look for. Without target classes it uses its own list."""
+        if self.target_classes:
+            names = sorted(self.target_classes)
+            self._label_of_prompt = {WORLD_CLASS_PROMPTS.get(name, name): name for name in names}
+            model.set_classes(list(self._label_of_prompt))
+
+    def _choose_classes(self, names: dict[int, str]) -> None:
+        """Look only for the target classes. ``names`` are those the model knows."""
+        if not self.target_classes:
+            return
+        known = {name.lower() for name in names.values()}
+        if not self.strict_classes and known != COCO_CLASSES:
+            self.target_classes = None  # a model you trained: look for everything it knows
+            return
+        unknown = self.target_classes - known
+        if unknown:
+            raise ValueError(
+                f"{self.model_name} doesn't know {', '.join(sorted(unknown))}. "
+                f"It knows {', '.join(sorted(names.values()))}"
+            )
+        self._options["classes"] = [
+            class_id for class_id, name in names.items() if name.lower() in self.target_classes
+        ]
 
     def _try_out(self, model: Any) -> None:
-        """Run an exported model once. YOLO only opens it now, so a bad file is noticed here."""
+        """Run an exported model once, because YOLO only opens the file then."""
         try:
             model(np.zeros((self.img_size, self.img_size, 3), np.uint8), **self._options)
-        except Exception as problem:  # each kind of file fails in its own way
+        except Exception as problem:  # every file format raises its own type of error
             raise RuntimeError(
                 f"{self.model_name} can't be used here ({problem}). Try exporting it again"
             ) from problem
         size = max(model.predictor.imgsz)
         if size != self.img_size:
             logger.warning(
-                "%s was exported for a picture size of %d, so %d is not used",
+                "%s was exported for an image size of %d, so %d is not used",
                 self.model_name,
                 size,
                 self.img_size,
             )
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
-        """Find everything of interest in one BGR frame."""
+        """Find all target classes in one BGR frame."""
         self.load()
         result = self.model(frame, **self._options)[0]
         masks = result.masks.data.cpu().numpy() if result.masks is not None else None
@@ -288,20 +304,12 @@ class ObjectDetector:
         smallest = self.min_box_size * min(width / 1280, height / 720)
 
         detections = []
-        # Each row: x1, y1, x2, y2, confidence, class.
-        for i, (*bbox, confidence, class_id) in enumerate(result.boxes.data.cpu().numpy().tolist()):
-            x1, y1, x2, y2 = bbox
+        for i, row in enumerate(result.boxes.data.cpu().numpy().tolist()):
+            x1, y1, x2, y2, confidence, class_id = row
             if min(x2 - x1, y2 - y1) < smallest:
                 continue
             name = result.names[int(class_id)]
-            detections.append(
-                Detection(
-                    bbox,
-                    self._label_of_prompt.get(name, name).lower(),  # some models say "Car"
-                    confidence,
-                    int(class_id),
-                    mask=None if masks is None else masks[i],
-                )
-            )
-        # YOLO-World often finds one object under several names.
+            label = self._label_of_prompt.get(name, name).lower()  # some models say "Car"
+            mask = masks[i] if masks is not None else None
+            detections.append(Detection([x1, y1, x2, y2], label, confidence, int(class_id), mask))
         return keep_most_confident(detections) if self.is_world_model else detections

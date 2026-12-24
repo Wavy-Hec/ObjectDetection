@@ -42,7 +42,7 @@ def iou_matrix(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     area_a = (a[:, 2:] - a[:, :2]).prod(axis=1)
     area_b = (b[:, 2:] - b[:, :2]).prod(axis=1)
     union = area_a[:, None] + area_b[None, :] - shared
-    return np.divide(shared, union, out=np.zeros_like(shared), where=union > 0)
+    return shared / np.maximum(union, 1e-9)  # not 0, in case both boxes have no area
 
 
 def share_inside(box: Sequence[float], place: Sequence[float]) -> float:

@@ -21,6 +21,7 @@ from .config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from .detector import COCO_CLASSES, ObjectDetector, is_official
 from .layout import Layout
 from .presets import PRESETS
+from .stabilizer import SteadySource
 from .tracker import Tracker
 from .video_source import LatestFrameGrabber, VideoSource, create_video_source
 
@@ -112,6 +113,14 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
         help="run YOLO only on every Nth frame (default: every frame)",
     )
 
+    group = parser.add_argument_group("camera")
+    group.add_argument(
+        "--stabilize",
+        action="store_true",
+        help="keep the picture still when the camera sways in the wind or gets knocked, so that "
+        "lines and zones stay on the road",
+    )
+
     group = parser.add_argument_group("tracking")
     group.add_argument(
         "--max-age",
@@ -170,17 +179,17 @@ def is_sample(args: argparse.Namespace) -> bool:
 
 
 def open_source(args: argparse.Namespace, config: AppConfig) -> VideoSource:
-    source = create_video_source(
+    source: VideoSource = create_video_source(
         str(sample.VIDEO) if is_sample(args) else args.input,
         webcam_width=config.video.webcam_width,
         webcam_height=config.video.webcam_height,
         webcam_fps=config.video.webcam_fps,
     )
     if args.live and source.is_live:
-        return LatestFrameGrabber(source)
-    if args.live:
+        source = LatestFrameGrabber(source)
+    elif args.live:
         logger.warning("--live is for cameras. It does nothing for a video file")
-    return source
+    return SteadySource(source) if args.stabilize else source
 
 
 def layout_file(source: VideoSource) -> Path:

@@ -1,8 +1,8 @@
 """Everything FlowCount draws on the video.
 
-Each color has one meaning. White is a vehicle being followed, yellow a counting
-line and a vehicle it has just counted, blue a zone, and red an alert: somebody
-going the wrong way, or staying in a zone for too long.
+White is a vehicle being tracked, yellow a counting line or a vehicle it has just
+counted, blue a zone, and red an alert, such as a vehicle going the wrong way or
+staying in a zone for too long.
 """
 
 from __future__ import annotations
@@ -26,6 +26,16 @@ RED = (52, 48, 222)
 BLUE = (255, 178, 96)
 INK = (38, 33, 29)  # dark text, and the background of white text
 
+# What happened to a vehicle -> the color of its box, and (text, background) of its label.
+BOX_COLORS = {None: WHITE, "counted": YELLOW, "wrong_way": RED}
+LABEL_COLORS = {None: (WHITE, INK), "counted": (INK, YELLOW), "wrong_way": (WHITE, RED)}
+
+# A label that is more than this many times wider than its vehicle is left out.
+LABEL_TOO_WIDE = 1.25
+
+# Positions that --trails draws.
+TRAIL_LENGTH = 40
+
 # Overpass, the open version of the typeface on US road signs (see fonts/OFL.txt).
 FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Overpass.ttf"
 
@@ -36,16 +46,15 @@ Box = tuple[int, int, int, int]  # x1, y1, x2, y2
 class Canvas:
     """A frame to draw on.
 
-    All sizes below are for a 1280x720 picture. They grow with the frame, so a 4K
-    video is as readable as a webcam. A label never covers one that is already there,
-    so write the most important ones first.
+    All sizes below are for a 1280x720 frame, and are scaled for other sizes. A label
+    is not placed on top of an earlier one, so write the most important ones first.
     """
 
     def __init__(self, frame: np.ndarray):
         self.frame = frame
         self.height, self.width = frame.shape[:2]
         self.scale = max(0.5, min(self.width / 1280, self.height / 720))
-        self._labels: list[Box] = []  # where there is one already
+        self._labels: list[Box] = []  # where the labels are
 
     def _px(self, size: float) -> int:
         return max(1, round(size * self.scale))
@@ -62,34 +71,41 @@ class Canvas:
         """Write a label in the first of ``places`` where it covers no other label.
 
         Args:
-            parts: The text. A number in between texts is an arrow, as an angle:
-                0 points up, 90 to the right.
+            parts: A text, or several texts and arrows. An arrow is given as its
+                angle: 0 points up, 90 to the right.
             places: Top left corners. A place that is partly outside the picture
                 is moved inside.
             required: If every place is taken, use the first one anyway.
         """
-        text = (parts,) if isinstance(parts, str) else parts
-        plate = _plate(text, max(11, self._px(size)), color, background)
+        plate = self._plate(parts, size, color, background)
         h, w = plate.shape[:2]
         if h > self.height or w > self.width:
             return
-        boxes = []
-        for x, y in places:
-            left = int(np.clip(x, 0, self.width - w))
-            top = int(np.clip(y, 0, self.height - h))
-            boxes.append((left, top, left + w, top + h))
+        boxes = [self._move_inside(place, w, h) for place in places]
         free = [box for box in boxes if not any(_touch(box, other) for other in self._labels)]
         if not free and not required:
             return
-        left, top, right, bottom = (free or boxes)[0]
+        box = (free or boxes)[0]
+        left, top, right, bottom = box
         self.frame[top:bottom, left:right] = plate
-        self._labels.append((left, top, right, bottom))
+        self._labels.append(box)
 
     def label_size(self, parts: str | tuple, size: float = 14) -> tuple[int, int]:
-        """(width, height) a label will have."""
-        text = (parts,) if isinstance(parts, str) else parts
-        h, w = _plate(text, max(11, self._px(size)), WHITE, INK).shape[:2]
+        """The (width, height) of a label."""
+        h, w = self._plate(parts, size, WHITE, INK).shape[:2]
         return w, h
+
+    def _plate(
+        self, parts: str | tuple, size: float, color: tuple, background: tuple
+    ) -> np.ndarray:
+        parts = (parts,) if isinstance(parts, str) else parts
+        return _draw_plate(parts, max(11, self._px(size)), color, background)
+
+    def _move_inside(self, place: Point, width: int, height: int) -> Box:
+        """The box of a label at this place, moved into the picture if necessary."""
+        left = int(np.clip(place[0], 0, max(0, self.width - width)))
+        top = int(np.clip(place[1], 0, max(0, self.height - height)))
+        return left, top, left + width, top + height
 
     def boxes(
         self,
@@ -97,18 +113,19 @@ class Canvas:
         marks: Mapping[int, str] | None = None,
         show_trails: bool = False,
     ) -> None:
-        """A thin box around every vehicle.
+        """Draw a box around every vehicle.
 
-        ``marks`` says what just happened to a vehicle: ``{track id: "counted"}``
-        turns it yellow, and ``"wrong_way"`` red.
+        ``marks`` has the vehicles to color: {track id: "counted" or "wrong_way"}.
         """
-        for track in tracks if show_trails else ():
-            self._trail(track)
+        marks = marks or {}
+        if show_trails:
+            for track in tracks:
+                self._trail(track)
         for track in tracks:
             x1, y1, x2, y2 = (round(v) for v in track.bbox)
-            mark = (marks or {}).get(track.id)
-            color = {None: WHITE, "counted": YELLOW, "wrong_way": RED}[mark]
-            cv2.rectangle(self.frame, (x1, y1), (x2, y2), color, self._px(3 if mark else 1.4))
+            mark = marks.get(track.id)
+            width = self._px(3 if mark else 1.4)
+            cv2.rectangle(self.frame, (x1, y1), (x2, y2), BOX_COLORS[mark], width)
 
     def names(
         self,
@@ -116,9 +133,9 @@ class Canvas:
         marks: Mapping[int, str] | None = None,
         show_speed: bool = False,
     ) -> None:
-        """The type and number of every vehicle, where there is room for a label."""
+        """Write the type and number of every vehicle, where there is room for a label."""
         marks = marks or {}
-        # Vehicles that something happened to come first, then the nearest ones.
+        # First the marked vehicles, then the nearest ones, which are the lowest in the picture.
         for track in sorted(tracks, key=lambda t: (t.id not in marks, -t.bbox[3])):
             mark = marks.get(track.id)
             text = f"{track.class_label} {track.id}"
@@ -128,20 +145,18 @@ class Canvas:
                 text += "  wrong way"
             left, top, right, _ = track.bbox
             width, height = self.label_size(text)
-            if mark is None and not show_speed and width > 1.25 * (right - left):
-                continue  # far away: a label would hide it, and its neighbors
-            color, background = {"counted": (INK, YELLOW), "wrong_way": (WHITE, RED)}.get(
-                mark or "", (WHITE, INK)
-            )
+            if mark is None and not show_speed and width > LABEL_TOO_WIDE * (right - left):
+                continue  # it is far away, and a label would hide the vehicles around it
+            color, background = LABEL_COLORS[mark]
             self.label(text, [(left, top - height)], color, background, required=False)
 
     def _trail(self, track: Track, opacity: float = 0.55) -> None:
-        """The path a vehicle took. Not drawn for one that stands still."""
-        points = np.array(track.history[-40:], dtype=float)
+        """Draw the path of a vehicle, unless it stands still."""
+        points = np.array(track.history[-TRAIL_LENGTH:], dtype=float)
         x1, y1, x2, y2 = track.bbox
         if len(points) < 2 or np.ptp(points, axis=0).max() < 0.5 * min(x2 - x1, y2 - y1):
             return
-        if len(points) > 5:  # average neighbors, because boxes shake a little
+        if len(points) > 5:  # average neighbors to smooth out jitter
             points = np.column_stack(
                 [np.convolve(axis, np.ones(5) / 5, "valid") for axis in points.T]
             )
@@ -163,7 +178,7 @@ class Canvas:
     def count_line(
         self, p1: Point, p2: Point, name: str, ins: int, outs: int, alert: bool = False
     ) -> None:
-        """A counting line. Its label has the counts, with an arrow for each way."""
+        """Draw a counting line. Its label has the counts, with an arrow for each direction."""
         color = RED if alert else YELLOW
         ends = [(round(x), round(y)) for x, y in (p1, p2)]
         for stroke, width in ((INK, self._px(5)), (color, self._px(3))):  # a dark edge
@@ -183,16 +198,16 @@ class Canvas:
             (x2 - w, y2 + gap),
         ]
 
-        def beside_the_line(place: Point) -> bool:
-            x = int(np.clip(place[0], 0, max(0, self.width - w)))
-            y = int(np.clip(place[1], 0, max(0, self.height - h)))
-            return not cv2.clipLine((x - 2, y - 2, w + 4, h + 4), *ends)[0]
+        def covers_the_line(place: Point) -> bool:
+            x, y, *_ = self._move_inside(place, w, h)
+            touches, _, _ = cv2.clipLine((x - 2, y - 2, w + 4, h + 4), *ends)
+            return touches
 
-        places = [p for p in places if beside_the_line(p)] or places
+        places = [place for place in places if not covers_the_line(place)] or places
         self.label(text, places, WHITE if alert else INK, color, size=17)
 
     def zone(self, polygon: Sequence[Point], text: str, alert: bool = False) -> None:
-        """An area, lightly tinted, with its label on top of it."""
+        """Tint a zone, and write its label above it."""
         color = RED if alert else BLUE
         points = np.array(polygon, dtype=float).round().astype(np.int32)
         x, y, w, h = cv2.boundingRect(points)
@@ -208,23 +223,23 @@ class Canvas:
         places = [(x, y - gap - height), (x, y + h + gap), (x + w - width, y - gap - height)]
         self.label(text, places, WHITE if alert else INK, color, size=17)
 
-    def shapes(self, detections: Sequence[Detection], strength: float = 0.35) -> None:
+    def shapes(self, detections: Sequence[Detection], opacity: float = 0.35) -> None:
         """Tint the exact shape of every detection that has one (--segmentation)."""
-        for found in detections:
-            if found.mask is None:
+        for det in detections:
+            if det.mask is None:
                 continue
-            mask = found.mask
+            mask = det.mask
             if mask.shape != (self.height, self.width):
                 mask = cv2.resize(mask, (self.width, self.height))
             inside = mask > 0.5
-            tinted = self.frame[inside] * (1 - strength) + np.array(WHITE) * strength
+            tinted = self.frame[inside] * (1 - opacity) + np.array(WHITE) * opacity
             self.frame[inside] = tinted.astype(np.uint8)
 
 
 def inward_angle(p1: Point, p2: Point) -> int:
-    """Which way "in" is across a line: 0 is up in the picture, 90 to the right.
+    """The direction of "in" as an angle: 0 is up in the picture, 90 to the right.
 
-    "In" is to your right when you stand on p1 and look at p2.
+    "In" is to the right, seen from p1 toward p2.
     """
     (x1, y1), (x2, y2) = p1, p2
     return round(math.degrees(math.atan2(y1 - y2, x1 - x2)))
@@ -235,9 +250,9 @@ def _touch(a: Box, b: Box) -> bool:
 
 
 @lru_cache(maxsize=2048)
-def _plate(parts: tuple, height: int, color: tuple, background: tuple) -> np.ndarray:
-    """Text and arrows on a solid background. Drawn once, then reused."""
-    big = 4  # draw it large and shrink it: smoother edges, even letter spacing
+def _draw_plate(parts: tuple, height: int, color: tuple, background: tuple) -> np.ndarray:
+    """Draw text and arrows on a solid background."""
+    big = 4  # draw it 4 times as large and shrink it, for smooth edges and even letter spacing
     size = height * big
     font = ImageFont.truetype(str(FONT_FILE), size)
     font.set_variation_by_axes([650])
@@ -245,8 +260,8 @@ def _plate(parts: tuple, height: int, color: tuple, background: tuple) -> np.nda
     pad, space, arrow = round(size * 0.4), round(size * 0.35), round(size * 0.75)
 
     widths = [int(font.getlength(p)) if isinstance(p, str) else arrow for p in parts]
-    # After an arrow comes a small space, elsewhere a wide one.
-    spaces = [space if not isinstance(p, str) else 2 * space for p in parts[:-1]]
+    # After an arrow comes a narrow space, after a text a wide one.
+    spaces = [2 * space if isinstance(p, str) else space for p in parts[:-1]]
     image = Image.new(
         "RGB", (sum(widths) + sum(spaces) + 2 * pad, ascent + descent + pad // 2), background
     )

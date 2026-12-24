@@ -1,6 +1,6 @@
-"""Everything that happens to one frame: find the vehicles, follow them, count, draw.
+"""All steps for one frame: detect the vehicles, track them, count and draw.
 
-The command line and the dashboard both run on this, so they count the same way.
+Used by the command line and the dashboard.
 
     pipeline = Pipeline(ObjectDetector(), Tracker())
     result = pipeline.process_frame(frame)
@@ -23,19 +23,19 @@ from .visualization import Canvas
 
 @dataclass
 class ProcessResult:
-    """What came out of one frame."""
+    """The result for one frame."""
 
     frame: np.ndarray  # with everything drawn on it, unless annotate was False
     frame_index: int  # counted from 1
     tracks: list[Track]  # the vehicles in view
-    detections: list[Detection]  # YOLO's boxes; empty if it didn't look at this frame
+    detections: list[Detection]  # YOLO's boxes; empty if it didn't run
     detection_ran: bool  # False for the frames that detect_every skips
     events: list[Event] = field(default_factory=list)
-    fps: float = 0.0  # frames processed per second, lately
+    fps: float = 0.0  # frames processed per second, the average of the last 30
 
 
 class Pipeline:
-    # How long a vehicle stays yellow after it was counted.
+    # Frames a vehicle stays yellow after it was counted.
     COUNTED_FLASH_FRAMES = 12
 
     def __init__(
@@ -52,9 +52,9 @@ class Pipeline:
         Args:
             detector: Anything with a ``detect(frame)`` method that returns Detections.
             tracker: A Tracker.
-            analytics_manager: What to count, export and record.
-            detect_every: Run the detector on every Nth frame only. In between,
-                the tracker moves the boxes along at their last speed.
+            analytics_manager: The lines, zones, exports and recordings.
+            detect_every: Run the detector only on every Nth frame. In between,
+                the tracker predicts the boxes.
             show_trails: Draw the path each vehicle took.
             show_speed: Write each vehicle's speed next to its name.
         """
@@ -76,11 +76,11 @@ class Pipeline:
         """Process the next frame.
 
         Args:
-            frame: A BGR picture, as OpenCV gives it. It is not changed.
-            annotate: Draw on a copy of the frame. Turn it off to save time when
-                nobody will see the picture.
-            timestamp: When this frame was, in seconds: ``video.timestamp``.
-                Without it, now.
+            frame: A BGR image from OpenCV. It is not changed.
+            annotate: Draw on a copy of the frame. False saves time if the picture
+                isn't needed.
+            timestamp: The time of this frame in seconds, as in ``video.timestamp``.
+                The default is the current time.
         """
         if timestamp is None:
             timestamp = time.time()
@@ -105,7 +105,7 @@ class Pipeline:
         )
 
     def _fps(self) -> float:
-        """Call once per frame. The average over the last 30."""
+        """The average over the last 30 frames. Call it once per frame."""
         self._finished_at.append(time.perf_counter())
         seconds = self._finished_at[-1] - self._finished_at[0]
         return (len(self._finished_at) - 1) / seconds if seconds > 0 else 0.0
@@ -113,15 +113,16 @@ class Pipeline:
     def _draw(
         self, picture: np.ndarray, tracks: list[Track], detections: list[Detection]
     ) -> np.ndarray:
-        canvas, marks = Canvas(picture), self._marks(tracks)
+        canvas = Canvas(picture)
+        marks = self._marks(tracks)
         canvas.shapes(detections)
         canvas.boxes(tracks, marks, self.show_trails)
-        self.analytics_manager.draw(canvas)  # on top of the boxes, so that the counts stay readable
+        self.analytics_manager.draw(canvas)  # after the boxes, so that they don't hide the counts
         canvas.names(tracks, marks, self.show_speed)
         return picture
 
     def _marks(self, tracks: list[Track]) -> dict[int, str]:
-        """Which vehicles in view to color: just counted, or going the wrong way."""
+        """{track id: "counted" or "wrong_way"} for the vehicles to color."""
         in_view = {t.id for t in tracks}
         self._happened = {i: what for i, what in self._happened.items() if i in in_view}
         return {

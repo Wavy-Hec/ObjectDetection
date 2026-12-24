@@ -26,6 +26,8 @@ branch. It was tested on real footage, and rewritten where that was needed.
 - The README is shorter. The long examples, Docker and troubleshooting have pages of their own
   in `docs`, and `docs/rules.md` lists every built-in number and rule.
 - `main.py` is gone. Use `flowcount` or `python -m flowcount`.
+- A wrong model name gives "no such model". `device` in `config.yaml` has to be `auto`, `cpu` or
+  `cuda`, and can't be empty any more.
 
 ## 0.5.0 - 2026-12-24
 

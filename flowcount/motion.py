@@ -1,8 +1,8 @@
 """Predicts where a box will be in the next frame, with a Kalman filter.
 
 A box is four numbers: center x, center y, width and height. Each of them is filtered on its
-own, as a value that changes at a steady rate, so this needs no matrix library. (SORT filters
-area and shape instead of width and height.)
+own, as a value that changes at a steady rate. (SORT filters area and shape instead of width
+and height.)
 
 For each number the filter keeps an estimate and how uncertain it is. Time passing makes it
 less certain. A detection makes it more certain and pulls the estimate toward what was
@@ -39,7 +39,7 @@ class BoxMotion:
         self.covariance = np.zeros(4)
 
     def _size(self) -> np.ndarray:
-        """What each number is compared with: width for x and width, height for y and height."""
+        """The scale of each number: the width for x and width, the height for y and height."""
         width, height = np.maximum(self.value[2:], 1.0)
         return np.array([width, height, width, height])
 
@@ -62,6 +62,10 @@ class BoxMotion:
         self.rate_var = self.rate_var - rate_gain * self.covariance
         self.covariance = (1 - value_gain) * self.covariance
         self.value_var = (1 - value_gain) * self.value_var
+
+    def stop_resizing(self) -> None:
+        """Expect the width and height to stay as they are."""
+        self.rate[2:] = 0
 
     @property
     def bbox(self) -> list[float]:

@@ -21,8 +21,8 @@ treated the same, and so are small and large videos.
 - If a name is almost the same as one the model knows, such as "cars", you get an error instead
   (`SIMILAR_NAME`).
 - YOLO-World reads names as text. Some short names are sent as a longer description, such as
-  "pen for writing" for `pen` (`WORLD_CLASS_PROMPTS` in `detector.py`). It often finds one
-  object under several names, so if boxes overlap by more than half, only the one with the
+  "pen for writing" for `pen` (`WORLD_CLASS_PROMPTS` in `detector.py`). It can find one object
+  under several names, so if boxes overlap by more than half (`WORLD_IOU`), only the one with the
   highest confidence is kept.
 - An exported model keeps the precision and usually the image size it was exported with.
   `use_half` does nothing for it, and there is a warning if `image_size` can't be used. It is
@@ -32,6 +32,7 @@ treated the same, and so are small and large videos.
 | Name | Value | What it does |
 |---|---|---|
 | `DEFAULT_WORLD_CONFIDENCE` | 0.35 | The lowest confidence used with YOLO-World |
+| `WORLD_IOU` | 0.5 | With YOLO-World, boxes that overlap by more than this are one object, also if they have different names |
 | `SIMILAR_NAME` | 0.85 | If a name is at least this similar to one the model knows, it is taken for a typo. 1 is the same name |
 
 ## Following vehicles
@@ -47,10 +48,11 @@ treated the same, and so are small and large videos.
 | Name | Value | What it does |
 |---|---|---|
 | `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. So are two boxes of bicycles or motorcycles |
-| `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side for the second match, for every frame since YOLO last ran. With `--detect-every 3` that is 0.9 |
+| `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side when a vehicle has been detected only once, for every frame since YOLO last ran. With `--detect-every 3` that is 0.9 |
 | `RIDER_INSIDE` | 0.7 | If YOLO finds only the rider or only the bike, this much of that box has to be inside the box around both |
 | `FEET_BELOW_BIKE` | 0.1 | How far a rider's feet may be below the box of the bike |
-| `PARKED_AFTER` | 30 | A bike is parked if nobody was on it this many detections ago, and it was in the same place, to within a tenth of its size |
+| `PARKED_AFTER` | 30 | A bike is parked if nobody was on it this many detections ago, and it was in the same place |
+| `PARKED_WITHIN` | 0.1 | How far the bike may have moved since then, as a fraction of its size |
 | `DETECTION_ERROR` | 0.03 | How far off a detected box usually is |
 | `SPEED_CHANGE` | 0.02 | How much a speed usually changes in one frame |
 | `UNKNOWN_SPEED` | 0.5 | How fast something may be that was detected only once |
@@ -149,13 +151,39 @@ These are for `--learn-layout`.
 | `TIMEOUT_MS` | 5000 | Milliseconds to wait for a network camera. With an `http` address, FlowCount first checks whether it is a video file. That can take up to 30 seconds |
 | `ATTEMPTS` | 3 | How often a lost camera is opened again before the program reports it. It keeps trying after that |
 | `FIRST_WAIT_S` | 0.5 | Seconds before the first of these attempts. The wait doubles each time |
+| `LONGEST_WAIT_S` | 10 | With `--live`, the longest wait before the next attempt to read a lost camera, in seconds |
 | `LOST_CAMERA_WAIT_S` | 1 | Seconds the command line waits after a round of attempts |
 | `ENDED_EARLY` | 0.9 | A video that ends before this share of its length gets a warning |
 
+## A camera that moves
+
+These are for `--stabilize`.
+
+- The first frame of a run is the picture that counts. Every later one is moved to where it would
+  have been, and what is then missing at the edge is black.
+- A frame in which the camera's movement can't be told is moved like the one before.
+- Every frame in which the old picture isn't found counts one up, every other one counts one down. At
+  300 (`LASTING`), a new picture is remembered as soon as the old one is found once more, because
+  the light has changed. At 600 the old one is given up, and the log says so.
+- Of the points in one part of the picture, only those count that are at least 1% as clear as the
+  clearest one there, and no two are closer than 5 pixels.
+
+| Name | Value | What it does |
+|---|---|---|
+| `LOOK_WIDTH` | 640 | Pictures are compared at this width. The next four numbers are pixels in such a picture, or parts of it |
+| `PARTS_ACROSS` | 8 | Parts of the picture in which points are picked, from left to right |
+| `PARTS_DOWN` | 5 | The same from top to bottom |
+| `POINTS_PER_PART` | 8 | Points picked in each part, at most |
+| `SQUARE` | 31 | Width of the square by which a point is recognized |
+| `POINT_ERROR` | 1 | How far a point may be from where the others say it should be |
+| `MIN_PARTS` | 10 | The points that agree have to be in this many of the 40 parts |
+| `LASTING` | 300 | Frames for which the camera has to stay somewhere else until the log says that it has moved |
+| `KNOCKED` | 0.03 | How far the middle of the picture has to move for that, as a share of its width |
+
 ## Pictures
 
-- A label is left out if it is wider than 1.25 times the vehicle, unless the vehicle has just
-  been counted or `--show-speed` is on.
+- A label is left out if it is much wider than its vehicle (`LABEL_TOO_WIDE`), unless the vehicle
+  has just been counted or `--show-speed` is on.
 - `--trails` leaves out vehicles that have moved less than half the shorter side of their box.
   Each point of a path is the average of 5 positions.
 - The frames per second on the screen are the average of the last 30 frames.
@@ -167,7 +195,9 @@ These are for `--learn-layout`.
 |---|---|---|
 | `COUNTED_FLASH_FRAMES` | 12 | Frames a vehicle stays yellow after it was counted |
 | `ALERT_FLASH_FRAMES` | 30 | Frames a line stays red after a wrong-way driver |
-| `HISTORY_LENGTH` | 60 | Positions remembered for each vehicle. `--trails` draws the last 40 |
+| `HISTORY_LENGTH` | 60 | Positions remembered for each vehicle |
+| `TRAIL_LENGTH` | 40 | Positions that `--trails` draws |
+| `LABEL_TOO_WIDE` | 1.25 | A label that is more than this many times wider than its vehicle is left out |
 | `GRID_WIDTH` | 320 | Columns of the grid the heatmap adds up on |
 | `BACKGROUND_BRIGHTNESS` | 0.6 | Brightness of the gray frame behind the heatmap. 1 would leave it as it is |
 | `FULL_COLOR_HEAT` | 0.625 | Places with at least this heat get the full color. The hottest place has 1 |

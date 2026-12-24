@@ -1,4 +1,4 @@
-"""A real clip that comes with FlowCount, to try everything on. See README.md next to it."""
+"""The traffic video that comes with FlowCount. README.md in this folder has its source."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ BOXES = FOLDER / "i580_boxes.csv.gz"
 
 
 class RecordedBoxes:
-    """Stands in for YOLO: gives back what it found in the clip, frame after frame."""
+    """Used in place of YOLO. Returns the boxes that YOLO found in the clip earlier."""
 
     def __init__(self):
         self.frames: defaultdict[int, list[Detection]] = defaultdict(list)
@@ -28,9 +28,9 @@ class RecordedBoxes:
         self.rewind()
 
     def rewind(self) -> None:
-        self.at = 0
+        self.frame_number = 0
 
     def detect(self, frame) -> list[Detection]:
         """The boxes of the next frame. Call it once per frame, in order."""
-        self.at += 1
-        return self.frames[self.at]
+        self.frame_number += 1
+        return self.frames[self.frame_number]
