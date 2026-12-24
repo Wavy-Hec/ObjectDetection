@@ -84,6 +84,28 @@ A vehicle that is parked on the line can be counted many times. When others driv
 front of it, it gets a new number, or only its front or its rear can be seen for a while. Draw
 the line where nobody parks.
 
+## Proposing lines
+
+With `--learn-layout`, FlowCount remembers the path of every vehicle and proposes a line for each
+direction at the end (`learning.py`):
+
+1. It puts a line at 200 to 400 places on these paths, at right angles to the way the vehicles
+   there drive.
+2. Every vehicle that crosses the line in that direction is a plus, every other crossing a minus.
+   The line is cut to the part where the sum is highest.
+3. The line with the highest sum wins. If several have the same, it is the one where the vehicles
+   were followed longest before and after it.
+4. The second line is found in the same way, but for traffic in the other direction, and vehicles
+   that cross the first line are a minus.
+
+So there is no rule for what a good place looks like. Where YOLO finds vehicles late or the
+tracker loses them, fewer paths cross. Where a line reaches into the other side of the road, some
+vehicles cross it the wrong way.
+
+It proposes two lines at most, so at a crossroads you have to draw the others. It only knows the
+traffic it has seen, and not what a sidewalk or a parking space is. So look at the picture before
+you use the lines.
+
 ## Timing stays in a zone
 
 A vehicle is in a zone when the middle of the lower edge of its box is inside

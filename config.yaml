@@ -1,30 +1,32 @@
-# FlowCount's settings, with their defaults. Both commands read the config.yaml in
-# the folder you start them from. An option given on the command line, shown here in
-# [brackets], wins over this file. Delete anything you don't want to change.
+# FlowCount's settings, with their defaults. Both commands read the config.yaml in the folder
+# you start them from. An option on the command line, shown here in [brackets], wins over this
+# file. Delete anything you don't want to change.
 
 detector:
   model_name: yolo11n.pt       # [--model] yolo11n is the fastest; s, m, l and x find more
-  confidence_threshold: 0.20   # [--confidence] ignore boxes YOLO is less sure of than this
-  image_size: 640              # [--imgsz] bigger finds smaller vehicles, and is slower
+  confidence_threshold: 0.20   # [--confidence] ignore boxes with a lower confidence than this
+  image_size: 640              # [--imgsz] larger finds smaller vehicles, but is slower
   device: auto                 # [--device] auto, cpu, cuda or cuda:1
   use_half: true               # half precision, for NVIDIA cards only
   min_box_size: 20             # ignore boxes narrower or lower than this, in pixels of a
-                               # 1280x720 picture (in proportion for other sizes)
-  nms_iou: 0.5                 # of two boxes overlapping more than this, keep the surer one
+                               # 1280x720 video (scaled for other sizes)
+  nms_iou: 0.5                 # if two boxes of one class overlap more than this, keep the
+                               # more confident one
   target_classes: null         # [--classes] null: car, truck, bus, motorcycle, bicycle and
                                # person. Or your own list, like [car, bus]
 
 tracker:
-  track_high_thresh: 0.35      # how sure YOLO must be before we start following something
-  track_low_thresh: 0.1        # weaker boxes only keep something we already follow. Those below
-                               # this, or below confidence_threshold, are ignored
-  min_hits: 3                  # [--min-hits] detections before something is counted
-  max_age: 30                  # [--max-age] frames to remember something out of sight
+  track_high_thresh: 0.35      # confidence a box needs to start a new vehicle
+  track_low_thresh: 0.1        # boxes between this and track_high_thresh only continue one.
+                               # No effect while confidence_threshold is higher, as it is here
+  min_hits: 3                  # [--min-hits] detections before a vehicle is shown and counted
+  max_age: 30                  # [--max-age] frames until a vehicle that is no longer detected
+                               # is forgotten
   iou_threshold: 0.3           # [--iou-threshold] overlap needed between a box and the place
-                               # where we expected it
+                               # where the vehicle was expected
   class_aware: true            # a box has to be of the same kind as the vehicle it is matched to
-  lookalikes: [car, truck, bus]  # these count as one kind, because YOLO mixes them up
-  output_coast: 1              # keep showing something for this many missed detections
+  lookalikes: [car, truck, bus]  # these are one kind, because YOLO mixes them up
+  output_coast: 1              # keep showing a vehicle for this many missed detections
 
 visualization:
   show_trails: false           # [--trails] draw the path of every vehicle
@@ -33,7 +35,7 @@ video:                         # the dashboard only uses the three webcam settin
   output_path: null            # [--output] save the annotated video here
   display: true                # [--no-display] show a window
   fps_limit: null              # play no faster than this
-  clip_seconds_before: 2.0     # how much an event clip shows before the event
+  clip_seconds_before: 2.0     # seconds an event clip shows before the event
   clip_seconds_after: 3.0      # and after it
   webcam_width: 1280
   webcam_height: 720

@@ -1,12 +1,11 @@
 # How the pictures were made
 
-Everything in them was found, followed and counted by FlowCount. Nothing was corrected by
-hand.
+The boxes and counts in these pictures are FlowCount's own output.
 
 ## The I-580
 
-`i580.webp`, `strip.jpg` and `heatmap.jpg` show the [sample clip](../flowcount/sample/README.md)
-from the SLICE dataset. Like the clip, they are under
+`i580.webp`, `strip.jpg`, `heatmap.jpg` and `learned.jpg` show the
+[sample clip](../flowcount/sample/README.md) from the SLICE dataset. Like the clip, they are under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ```bash
@@ -14,7 +13,7 @@ flowcount --input sample --model yolo11s.pt --output runs/i580.mp4
 ffmpeg -ss 19 -t 7.5 -i runs/i580.mp4 -vf "scale=800:-2:flags=lanczos" \
     -loop 0 -quality 45 -compression_level 6 i580.webp
 
-flowcount --input sample --strip strip.jpg --heatmap heatmap.jpg
+flowcount --input sample --strip strip.jpg --heatmap heatmap.jpg --learn-layout learned.yaml
 ```
 
 `dashboard.webp` shows the longer recording that the sample clip was cut from

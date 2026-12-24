@@ -1,8 +1,8 @@
 # The sample clip
 
 `i580.mp4` shows 45 seconds of Interstate 580 at Cutting Boulevard in Richmond,
-California, filmed by a Caltrans traffic camera on 22 March 2025. A pickup is
-parked on the shoulder.
+California, filmed by a Caltrans traffic camera on March 22, 2025. A pickup
+is parked on the shoulder.
 
 It comes from the [SLICE dataset](https://www.nes.uni-due.de/wp-content/data/slice/)
 by Peter Roch, Lukas Laaser, Bijan Shahbaz Nejad, Marcus Handte and Pedro José

@@ -84,11 +84,11 @@ timestamp
 ## Send alerts to another program
 
 ```bash
-flowcount --input rtsp://192.168.1.20/stream --live --no-display \
-    --zone 27%,63%,40%,45%,44%,47%,32%,62% --stalled --alert-webhook https://example.com/alerts
+flowcount --input sample --alert-webhook https://example.com/alerts
 ```
 
-The address gets a POST request with JSON for every alert, and another one when it is over:
+The address gets a POST request with JSON for every alert, and another one when it is over. This
+is the one for the pickup on the shoulder:
 
 ```json
 {

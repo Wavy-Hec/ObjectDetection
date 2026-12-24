@@ -87,6 +87,16 @@ The arrows next to the counts show which way is "in". To swap in and out, swap t
 
 It is easier to draw lines with the mouse. Open the video in the [dashboard](#the-dashboard), draw them there and save. Both commands use them for this video from then on.
 
+### Let FlowCount propose the lines
+
+```bash
+flowcount --input sample --learn-layout runs/i580.yaml
+```
+
+![The highway with the paths of all vehicles in white, and a yellow line across each side of the road.](assets/learned.jpg)
+
+This watches where vehicles drive, and proposes a line for each direction. A minute of normal traffic is enough. `runs/i580.jpg` shows the lines. If you like them, use them with `--layout runs/i580.yaml`.
+
 ### Count both directions of a highway
 
 [This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv) shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The lines for it are in [examples/a1.yaml](examples/a1.yaml).
@@ -104,7 +114,7 @@ In 28 seconds, FlowCount counts 41 oncoming and 22 leaving vehicles.
 A zone is an area with three or more corners. This one is on the shoulder of the road in the sample clip:
 
 ```bash
-flowcount --input sample --zone 27%,63%,40%,45%,44%,47%,32%,62% --stalled
+flowcount --input sample --zone 26%,64%,39%,44%,45%,47%,33%,64% --stalled
 ```
 
 ```text

@@ -67,6 +67,25 @@ treated the same, and so are small and large videos.
 | `FARTHER_AWAY` | 0.25 | A vehicle has also moved if its box has less than this share of its former area |
 | `FORGET_AFTER_FRAMES` | 300 | Frames until a line forgets a vehicle that is no longer detected. If `max_age` is longer, that counts |
 
+## Proposed lines
+
+These are for `--learn-layout`.
+
+- People are left out, and so are positions in frames where a vehicle wasn't detected. A path
+  begins where the vehicle was first detected.
+- There are two lines at most, and their directions are more than 90 degrees apart. A line is
+  named up, right, down or left, whichever is nearest to the way the vehicles drive.
+- The file and its picture must not exist yet, so that no drawn layout is lost.
+
+| Name | Value | What it does |
+|---|---|---|
+| `PATH_STEP` | 0.5 | A path gets a new point when the vehicle has moved this far |
+| `PLACES_TRIED` | 200 | Places where a line is tried, or up to twice as many |
+| `WIDEST_GAP` | 2.5 | A line ends where the next path is farther away than this |
+| `REACH_BEYOND` | 1 | How far it goes on behind the last path, but at most to the middle between that and the next one |
+| `FEWEST_VEHICLES` | 5 | There is no line for fewer vehicles than this |
+| `MOST_VEHICLES` | 2000 | After this many vehicles, no new ones are added |
+
 ## Zones
 
 - In a zone, a person and a vehicle are never taken for each other. A driver who gets out of a

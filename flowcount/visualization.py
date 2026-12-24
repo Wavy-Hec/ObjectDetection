@@ -155,6 +155,11 @@ class Canvas:
             cv2.polylines(drawn, [path], False, WHITE, line, cv2.LINE_AA)
             area[:] = cv2.addWeighted(drawn, opacity, area, 1 - opacity, 0)
 
+    def paths(self, paths: Iterable[np.ndarray]) -> None:
+        """Thin white lines where vehicles have driven."""
+        lines = [path.round().astype(np.int32) for path in paths]
+        cv2.polylines(self.frame, lines, False, WHITE, self._px(1), cv2.LINE_AA)
+
     def count_line(
         self, p1: Point, p2: Point, name: str, ins: int, outs: int, alert: bool = False
     ) -> None:
