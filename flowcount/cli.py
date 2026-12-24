@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import signal
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -31,6 +33,7 @@ from .options import (
     add_shared_arguments,
     build_detector,
     build_tracker,
+    is_same_file,
     open_source,
     pick_detect_every,
     resolve_config,
@@ -142,8 +145,6 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--expect-direction needs a --count-line")
     if args.dwell and not args.zone:
         parser.error("--dwell needs a --zone")
-    if args.detect_every is not None and args.detect_every < 1:
-        parser.error("--detect-every should be 1 or more")
     return args
 
 
@@ -206,11 +207,6 @@ def build_analytics(
         # They go into one picture, and a .jpg can't be higher than 65,535 pixels.
         rows = min(LineStrip.MAX_ROWS, 300 // len(lines))
         analyzers += [LineStrip(line, rows) for line in lines]
-    exporters: list = []
-    if args.export_db:  # first, because this fails if the file is no database
-        exporters.append(SQLiteExporter(args.export_db, source=source.name))
-    if args.export_csv:
-        exporters.append(CSVExporter(args.export_csv))
     recorder = None
     if folder := args.record_alerts or args.record_events:
         recorder = EventClipRecorder(
@@ -220,6 +216,11 @@ def build_analytics(
             after_s=config.video.clip_seconds_after,
             only=ALERTS if args.record_alerts else None,
         )
+    exporters: list = []
+    if args.export_db:  # first, because this fails if the file is no database
+        exporters.append(SQLiteExporter(args.export_db, source=source.name))
+    if args.export_csv:
+        exporters.append(CSVExporter(args.export_csv))
     return AnalyticsManager(analyzers, exporters, recorder)
 
 
@@ -250,9 +251,10 @@ class Window:
             while (key := cv2.waitKey(100) & 0xFF) not in (ord("p"), ord("q"), 27):
                 pass
         if key == ord("s"):
-            name = f"flowcount_{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns() % 1000:03}.jpg"
-            cv2.imwrite(name, frame)
-            logger.info("Saved %s", name)
+            now = time.time_ns() // 1_000_000  # milliseconds
+            name = f"flowcount_{time.strftime('%Y%m%d_%H%M%S')}_{now % 1000:03}.jpg"
+            saved = cv2.imwrite(name, frame)
+            logger.info("Saved %s" if saved else "Could not save %s", name)
         return key not in (ord("q"), 27)
 
     def wait(self, seconds: float) -> bool:
@@ -263,15 +265,11 @@ class Window:
         cv2.destroyAllWindows()
 
 
-def is_same_file(path: str, other: str) -> bool:
-    return os.path.exists(other) and os.path.samefile(path, other)
-
-
 def run(args: argparse.Namespace) -> None:
     config = resolve_config(args)
     output = args.output or config.video.output_path
     for path in (output, args.export_csv, args.export_db, args.heatmap, args.strip):
-        if path and os.path.exists(path) and is_same_file(path, args.input):
+        if path and is_same_file(path, args.input):
             raise ValueError(f"{path} is the input video itself, and would be overwritten")
 
     source = open_source(args, config)
@@ -293,6 +291,10 @@ def run(args: argparse.Namespace) -> None:
                 window = Window()
             else:
                 logger.warning("There is no screen, so no window. (--no-display hides this)")
+        for path in (output, args.export_csv):
+            if path:  # opened to add to it: finds a wrong folder, and keeps what is in the file
+                Path(path).parent.mkdir(parents=True, exist_ok=True)
+                open(path, "ab").close()
         analytics = build_analytics(args, config, source, layout)
         writer = VideoWriter(output, source.fps, (source.width, source.height)) if output else None
         pipeline = Pipeline(
@@ -309,8 +311,8 @@ def run(args: argparse.Namespace) -> None:
                 source, pipeline, window, writer, analytics.recorder, config.video.fps_limit
             )
         finally:
-            if writer:
-                writer.close()
+            if writer and not analytics.attempt(writer.close):
+                writer = None
             if window:
                 window.close()
             analytics.finish()
@@ -370,6 +372,8 @@ def watch(
                 time.sleep(max(0.0, 1 / fps_limit - (now - frame_started)))
     except KeyboardInterrupt:
         logger.info("Stopped")
+    if reached_the_end and not frames:
+        raise OSError(f"no picture in {source.name} can be read. It may be damaged")
     if reached_the_end:
         # In seconds, because phones and screen recorders leave out frames.
         length = source.total_frames / source.fps
@@ -377,6 +381,12 @@ def watch(
             ended, whole = how_long(source.timestamp), how_long(length)
             logger.warning("%s ended after %s of %s; it may be damaged", source.name, ended, whole)
     return frames, time.monotonic() - started
+
+
+def say(text: str) -> None:
+    """Print, if there is still somewhere to print to: the terminal may have been closed."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
 
 
 def print_summary(
@@ -388,32 +398,33 @@ def print_summary(
 ) -> None:
     """The totals, and what was saved where."""
     # Print the totals first, in case a picture can't be saved.
-    print(f"\n{analytics.report()}\n")
+    say(f"\n{analytics.report()}\n")
     if seconds:
-        print(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
+        say(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
 
     if writer and writer.frames_written:
-        print(f"Saved {writer.path}")
+        say(f"Saved {writer.path}")
     for exporter in analytics.exporters:
         for path in exporter.files:
-            print(f"Saved {path}")
+            say(f"Saved {path}")
     for path in analytics.recorder.clips if analytics.recorder else []:
-        print(f"Saved {path}")
+        say(f"Saved {path}")
     for analyzer in analytics.analyzers:
         if isinstance(analyzer, HeatmapAccumulator):
             saved = save_picture(args.heatmap, analyzer.render())
             nothing = "No heatmap saved, because no vehicle was seen"
-            print(f"Saved {args.heatmap}" if saved else nothing)
+            say(f"Saved {args.heatmap}" if saved else nothing)
     strips = [a for a in analytics.analyzers if isinstance(a, LineStrip) and a.columns]
     if strips:
         save_picture(args.strip, np.concatenate([strip.render() for strip in strips]))
         full = f" (it shows the first {how_long(strips[0].seconds)})" if strips[0].is_full else ""
-        print(f"Saved {args.strip}{full}")
+        say(f"Saved {args.strip}{full}")
 
 
 def end_by(signum: int) -> None:
     """End the way a stopped program should. A shell then also stops a loop over many videos."""
-    sys.stdout.flush()
+    with contextlib.suppress(OSError):
+        sys.stdout.flush()
     signal.signal(signum, signal.SIG_DFL)
     signal.raise_signal(signum)
 
@@ -421,20 +432,23 @@ def end_by(signum: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(argv)
     setup_logging(args.log_level)
+    if hasattr(sys.stdout, "reconfigure"):  # a name Windows can't print must not cost the totals
+        sys.stdout.reconfigure(errors="replace")
 
     # Ctrl+C, `kill`, a shutdown and a closed terminal all save everything first.
     stopped_by: list[int] = []
 
     def stop(signum, frame) -> None:
         stopped_by.append(signum)
-        raise KeyboardInterrupt
+        if len(stopped_by) != 2:  # a second Ctrl+C must not interrupt the saving; a third one may
+            raise KeyboardInterrupt
 
     for name in ("SIGINT", "SIGTERM", "SIGHUP"):
         if hasattr(signal, name):  # Windows has no SIGHUP
             signal.signal(getattr(signal, name), stop)
     try:
         run(args)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as problem:
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error) as problem:
         print(f"flowcount: {problem}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

@@ -195,7 +195,7 @@ timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s
 
 `kind` is `line_cross`, `wrong_way`, `zone_enter`, `zone_exit`, or `dwell` for a vehicle that stays too long. Vehicle 13 is the parked pickup. Its type changes because YOLO took it for a car at first.
 
-`runs/i580.csv` has the position and speed of every vehicle in every frame. `predicted` is 1 if YOLO didn't see the vehicle in that frame, so the position is a guess. Times are in seconds from the start of the video. For a camera they are seconds since 1970.
+`runs/i580.csv` has the position and speed of every vehicle in every frame. `predicted` is 1 if YOLO didn't see the vehicle in that frame, so the position is a guess. Times are in seconds from the start of the video. For a camera they are seconds since 1970. The next run with the same name replaces both files. A database keeps every run.
 
 With pandas (`pip install pandas`), this gives the crossings in every 10 seconds:
 
@@ -253,7 +253,9 @@ flowcount --input rtsp://user:password@192.168.1.20/stream --live \
 
 `0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind, and runs YOLO as often as your computer can manage. If the camera drops out, FlowCount waits until it is back.
 
-You can read the database while it is being written. This gives the vehicles per hour:
+The database also gets the position of every vehicle in every frame. On a highway like the one above that is about 2 GB a day.
+
+You can read it while it is being written. This gives the vehicles per hour:
 
 ```sql
 SELECT strftime('%Y-%m-%d %H:00', timestamp, 'unixepoch', 'localtime') AS hour,

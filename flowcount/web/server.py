@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import signal
+import socket
 import sys
 import threading
 import time
@@ -48,6 +50,7 @@ from ..analytics import (
     SQLiteExporter,
     Zone,
 )
+from ..analytics.base import how_long
 from ..config import AppConfig
 from ..layout import Layout
 from ..logging_config import setup_logging
@@ -55,6 +58,7 @@ from ..options import (
     add_shared_arguments,
     build_detector,
     build_tracker,
+    is_same_file,
     layout_file,
     open_source,
     pick_detect_every,
@@ -134,6 +138,7 @@ class DashboardEngine:
         self._events: deque[dict] = deque(maxlen=EVENTS_KEPT)
         self._history: deque[list] = deque(maxlen=COLUMNS_KEPT)  # [start, in, out]
         self._finished_at = 0.0
+        self._failed_frame: np.ndarray | None = None
 
         # Written by the worker and read by web requests, or the other way
         # round. Always under the lock.
@@ -149,6 +154,7 @@ class DashboardEngine:
         self._no_picture = False
         self._error: str | None = None
         self._finished = False
+        self.closing = False  # the program is about to end, so the video streams should, too
 
         self._running = False
         self._thread: threading.Thread | None = None
@@ -163,9 +169,14 @@ class DashboardEngine:
         self._running = False
         if self._thread is not None:
             self._thread.join(timeout=5.0)
+            if self._thread.is_alive() and not self._finished:  # it waits for a silent camera
+                self._finished = True
+                self.analytics.finish()
 
     def _work(self) -> None:
-        period = 1.0 / self.source.fps
+        # A video is played at its own speed. A camera sets the pace itself: waiting here as well
+        # would leave no time to catch up after a slow frame.
+        period = 0.0 if self.source.is_live else 1.0 / self.source.fps
         while self._running:
             started = time.monotonic()
             problem = None
@@ -188,6 +199,8 @@ class DashboardEngine:
         """Process one frame and publish the results."""
         self._use_new_layout()
         if self._finished:
+            if self.analytics.problems:  # the page has to say that the results aren't complete
+                raise self.analytics.problems[0]
             if not self.is_sample or time.monotonic() < self._finished_at + SAMPLE_PAUSE_S:
                 return
             self._start_over()
@@ -195,16 +208,21 @@ class DashboardEngine:
             self._begin()  # may fail, so do it before using up a frame
         assert self.pipeline is not None
 
-        ok, frame = self.source.read()
-        self._no_picture = not ok
-        if not ok or frame is None:
-            if not self.source.is_live:
-                self._finish()
-            return
+        frame = self._failed_frame
+        if frame is None:
+            ok, frame = self.source.read()
+            self._no_picture = not ok
+            if not ok or frame is None:
+                if not self.source.is_live:
+                    self._finish()
+                return
+        # If this fails, try the same frame of a video again. A camera doesn't wait.
+        self._failed_frame = None if self.source.is_live else frame
         if self.detect_every is None:
             self.detect_every = pick_detect_every(self.detector, frame, self.source.fps)
             self.pipeline.detect_every = self.detect_every
         result = self.pipeline.process_frame(frame, timestamp=self.source.timestamp)
+        self._failed_frame = None
         self._time = self.source.timestamp
         self._remember(result.events)
 
@@ -253,7 +271,9 @@ class DashboardEngine:
         if not new or not self.pipeline:
             return
         if self.source.is_live:
-            self.analytics.analyzers = self._analyzers()
+            before, self.analytics.analyzers = self.analytics.analyzers, self._analyzers()
+            gone = [a for a in before if a not in self.analytics.analyzers]
+            self._remember(self.analytics.finish_some(gone))
             return
         try:
             self._start_over()
@@ -271,12 +291,17 @@ class DashboardEngine:
             self.analytics.discard()
         self.analytics = AnalyticsManager()
         self.pipeline = None
+        self._failed_frame = None
         with self._lock:
             self._finished = False
 
     def _finish(self) -> None:
         """The video has ended."""
         self._remember(self.analytics.finish())
+        if self._time + 1 / self.source.fps < 0.9 * self.duration:
+            ended, whole = how_long(self._time), how_long(self.duration)
+            text = f"{self.source.name} ended after {ended} of {whole}; it may be damaged"
+            self.analytics.problems.append(OSError(text))
         self._finished_at = time.monotonic()
         with self._lock:
             self._finished = True
@@ -416,6 +441,8 @@ def engine_for(args: argparse.Namespace) -> DashboardEngine:
     config = resolve_config(args)
     source = open_source(args, config)
     file = Path(args.layout) if args.layout else layout_file(source)
+    if args.export_csv and is_same_file(args.export_csv, args.input):
+        raise ValueError(f"{args.export_csv} is the input video itself, and would be overwritten")
 
     def open_exporters() -> list:
         exporters: list = []
@@ -528,7 +555,7 @@ def build_app(
         async def pictures():
             shown = 0
             yield head
-            while True:
+            while not engine.closing:
                 number, jpeg = engine.latest()
                 if jpeg and number != shown:
                     shown = number
@@ -597,22 +624,33 @@ def main() -> None:
     args = parse_arguments()
     setup_logging()
     try:
+        # The port first. A second FlowCount by mistake would otherwise start counting, and empty
+        # the files the first one is writing, before it finds out that the port is taken.
+        family = socket.AF_INET6 if ":" in args.host else socket.AF_INET
+        door = socket.create_server((args.host, args.port), family=family)
+    except (OSError, OverflowError) as problem:
+        sys.exit(f"flowcount-web: can't use port {args.port}, is it taken? ({problem})")
+    try:
         engine = engine_for(args) if args.input else sample_engine()
     except (OSError, ValueError) as problem:
         sys.exit(f"flowcount-web: {problem}")
 
     this_computer = ["127.0.0.1", "localhost", "[::1]", "::1"]
     is_private = args.host in this_computer
-    print(f"\n  FlowCount is at http://localhost:{args.port}  (Ctrl+C stops it)")
+    here = "localhost" if is_private or args.host in ("0.0.0.0", "::") else args.host
+    print(f"\n  FlowCount is at http://{here}:{args.port}  (Ctrl+C stops it)")
     if not is_private:
         print(f"  Others in your network: http://<the address of this computer>:{args.port}")
     print()
     if hasattr(signal, "SIGHUP"):  # a closed terminal should save everything, like Ctrl+C
         signal.signal(signal.SIGHUP, lambda *_: signal.raise_signal(signal.SIGTERM))
-    uvicorn.run(
-        build_app(engine, args.read_only, this_computer if is_private else ["*"]),
-        host=args.host,
-        port=args.port,
-        log_level="warning",
-        timeout_graceful_shutdown=2,  # don't wait for open video streams, which never end
-    )
+
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            engine.closing = True  # uvicorn waits for open video streams, and calls them errors
+            super().handle_exit(sig, frame)
+
+    app = build_app(engine, args.read_only, this_computer if is_private else ["*"])
+    config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2)
+    with contextlib.suppress(KeyboardInterrupt):
+        Server(config).run(sockets=[door])

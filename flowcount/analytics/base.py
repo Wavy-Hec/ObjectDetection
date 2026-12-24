@@ -111,5 +111,5 @@ def save_picture(path: str | Path, picture: np.ndarray | None) -> bool:
 
 
 def check_picture_name(path: str | Path) -> None:
-    if not str(path).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+    if not str(path).lower().endswith((".jpg", ".jpeg", ".png")):
         raise ValueError(f"cannot write a picture to {path} (use a name ending in .jpg or .png)")

@@ -20,7 +20,8 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-STREAM_SCHEMES = ("rtsp://", "rtsps://", "http://", "https://", "udp://", "tcp://")
+CAMERAS = ("rtsp://", "rtsps://", "rtmp://", "rtmps://", "rtp://", "srt://", "udp://", "tcp://")
+STREAM_SCHEMES = (*CAMERAS, "http://", "https://")
 
 
 class VideoSourceError(OSError):
@@ -305,4 +306,5 @@ def _fps(cap: cv2.VideoCapture, name: str, usual: float) -> float:
 def _without_password(address: str) -> str:
     """rtsp://admin:secret@camera/1 -> rtsp://camera/1, for logs, files and the dashboard."""
     address = re.sub(r"(?<=://)[^/]*@", "", address)
-    return re.sub(r"(?i)\b(pass\w*|pwd|token|key)=[^&/?]*", r"\1=***", address)
+    secret = r"(?i)((?:pas\w*|pwd|token|key|auth|signature)=)[^&/?]*?(?=_[a-z]+=|[&/?]|$)"
+    return re.sub(secret, r"\1***", address)

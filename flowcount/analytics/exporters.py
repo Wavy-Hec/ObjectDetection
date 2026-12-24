@@ -58,7 +58,7 @@ class CSVExporter:
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
-        self.events_path = self.path.with_name(f"{self.path.stem}_events.csv")
+        self.events_path = self.path.with_name(f"{self.path.name.removesuffix('.csv')}_events.csv")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._tracks_file = open(self.path, "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._events_file = open(self.events_path, "w", newline="", encoding="utf-8")  # noqa: SIM115
@@ -167,10 +167,13 @@ class SQLiteExporter:
     def _save_or_wait(self) -> None:
         try:
             self._save()
+            patience = self.PATIENCE_S
         except sqlite3.OperationalError as problem:
             if "locked" not in str(problem):  # a full disk, for example
                 raise
             logger.warning("%s is in use elsewhere. Trying again later", self.path)
+            patience = 0  # waiting holds up the counting, so do that only once
+        self.conn.execute(f"PRAGMA busy_timeout = {patience * 1000:.0f}")
 
     def _save(self) -> None:
         """Write what is waiting in one go: others are locked out only for that moment."""
@@ -184,6 +187,7 @@ class SQLiteExporter:
         self._waiting.clear()
 
     def close(self) -> None:
+        self.conn.execute(f"PRAGMA busy_timeout = {self.PATIENCE_S * 1000:.0f}")
         self._save()
         self.conn.close()
 

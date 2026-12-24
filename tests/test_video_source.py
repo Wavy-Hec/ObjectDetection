@@ -97,7 +97,12 @@ def test_a_wrong_path_says_so(tmp_path, make):
         ("rtsp://admin:s3cret@10.0.0.5:554/stream1", "rtsp://10.0.0.5:554/stream1"),
         ("rtsp://admin:p@s3cret@camera/1", "rtsp://camera/1"),
         ("rtsp://camera/user=a&password=s3cret&channel=1", "user=a&password=***&channel=1"),
+        (
+            "rtsp://dvr/user=a_password=s3cret_channel=1_stream=0",
+            "a_password=***_channel=1_stream=0",
+        ),
         ("https://admin:s3cret@cams.example/day.mp4?token=s3cret", "day.mp4?token=***"),
+        ("https://cams.example/day.mp4?access_token=s3cret", "day.mp4?access_token=***"),
     ],
 )
 def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, shown):
@@ -112,6 +117,11 @@ def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, show
     with pytest.raises(VideoSourceError) as problem:
         source._open()
     assert "s3cret" not in str(problem.value)
+
+
+@pytest.mark.parametrize("scheme", ["rtsp", "rtmp", "srt"])
+def test_network_cameras_are_not_taken_for_videos(capture, scheme):
+    assert create_video_source(f"{scheme}://camera.example/1").is_live
 
 
 def test_file_properties_and_times(clip):

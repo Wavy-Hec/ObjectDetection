@@ -59,14 +59,19 @@ class AnalyticsManager:
         If the disk is full, the rest is still finished. ``problems`` says what went
         wrong, and ``exporters`` keeps only those whose files are complete.
         """
-        events = [event for analyzer in self.analyzers for event in analyzer.finish()]
-        self._try(lambda: self._publish(events))
-        self.exporters = [exporter for exporter in self.exporters if self._try(exporter.close)]
+        events = self.finish_some(self.analyzers)
+        self.exporters = [exporter for exporter in self.exporters if self.attempt(exporter.close)]
         if self.recorder is not None:
-            self._try(self.recorder.close)
+            self.attempt(self.recorder.close)
         return events
 
-    def _try(self, step: Callable[[], None]) -> bool:
+    def finish_some(self, analyzers: Sequence[Analyzer]) -> list[Event]:
+        """Close and export the zone visits that are still open in these."""
+        events = [event for analyzer in analyzers for event in analyzer.finish()]
+        self.attempt(lambda: self._publish(events))
+        return events
+
+    def attempt(self, step: Callable[[], None]) -> bool:
         try:
             step()
         except (OSError, sqlite3.Error) as problem:

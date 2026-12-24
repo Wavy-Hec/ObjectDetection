@@ -1,11 +1,13 @@
 """The whole command, from options to saved files, on a small drawn video."""
 
 import csv
+import io
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -419,3 +421,43 @@ def test_a_mistake_leaves_the_last_results_alone(road_video, tmp_path):
     for mistake in ("--count-line 0,50%,100%", "--layout nope.yaml", "--export-db notes.txt"):
         assert flowcount(f"--input road.mp4 --output seen.mp4 {mistake}") == 1
     assert (tmp_path / "seen.mp4").read_text() == "the video from yesterday"
+
+
+def test_a_closed_terminal_costs_no_pictures(road_video, tmp_path, monkeypatch):
+    class Gone(io.StringIO):
+        def write(self, text):
+            raise OSError("Input/output error")
+
+    monkeypatch.setattr(sys, "stdout", Gone())
+    assert flowcount("--input road.mp4 --heatmap heat.png --strip strip.png") == 0
+    assert (tmp_path / "heat.png").exists() and (tmp_path / "strip.png").exists()
+
+
+def test_a_second_ctrl_c_does_not_interrupt_the_saving(road_video, monkeypatch, capsys):
+    report = cli.AnalyticsManager.report
+
+    def impatient(self):
+        signal.raise_signal(signal.SIGINT)
+        return report(self)
+
+    def detect(frame):
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(cli.AnalyticsManager, "report", impatient)
+    monkeypatch.setattr(cli, "build_detector", lambda *_: SimpleNamespace(load=int, detect=detect))
+    flowcount("--input road.mp4")
+    assert "total                   0      0" in capsys.readouterr().out
+
+
+def test_a_video_without_a_readable_picture_is_an_error(road_video, monkeypatch, capsys):
+    monkeypatch.setattr(VideoFileSource, "read", lambda self: (False, None))
+    assert flowcount("--input road.mp4") == 1
+    assert "no picture in road.mp4 can be read" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mistake", ["--output notes/seen.mp4", "--record-events notes"])
+def test_a_wrong_folder_leaves_the_last_results_alone(road_video, tmp_path, mistake):
+    (tmp_path / "notes").write_text("a file, not a folder")
+    (tmp_path / "earlier.csv").write_text("yesterday's counts")
+    assert flowcount(f"--input road.mp4 --export-csv earlier.csv {mistake}") == 1
+    assert (tmp_path / "earlier.csv").read_text() == "yesterday's counts"

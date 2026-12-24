@@ -66,7 +66,7 @@ function statusLine(stats) {
   const speed = stats.fps < 10 ? stats.fps : Math.round(stats.fps);
   const nth = { 2: "2nd", 3: "3rd" }[stats.detect_every] ?? `${stats.detect_every}th`;
   return (
-    (isCamera ? `Counting since ${hourMinute(stats.since)}` : `${minutes(stats.time)} of ${minutes(stats.duration)}`) +
+    (isCamera ? `Counting since ${hourMinute(stats.since)}` : minutes(stats.time) + (stats.duration ? ` of ${minutes(stats.duration)}` : "")) +
     `, ${speed} frames a second` +
     (stats.detect_every > 1 ? `, looking for vehicles in every ${nth} frame` : "")
   );
@@ -189,6 +189,7 @@ function showHistory(history, step, duration) {
 
   // A video gets its whole length, a camera the last quarter of an hour or more.
   const newest = history.at(-1)[0];
+  if (newest >= duration) duration = newest + step; // some videos don't say how long they are
   const slots = isCamera
     ? Math.min(60, Math.max(15, (newest - history[0][0]) / step + 1))
     : Math.ceil(duration / step);

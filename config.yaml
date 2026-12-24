@@ -29,7 +29,7 @@ tracker:
 visualization:
   show_trails: false           # [--trails] draw the path of every vehicle
 
-video:
+video:                         # the dashboard only uses the three webcam settings
   output_path: null            # [--output] save the annotated video here
   display: true                # [--no-display] show a window
   fps_limit: null              # play no faster than this

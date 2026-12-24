@@ -118,3 +118,35 @@ def test_the_computers_clock_can_be_set_back_during_a_run(tmp_path, recorder):
     assert length(writer.path) == 60
     assert len(recorder.clips) == 2 and max(map(length, recorder.clips)) <= 10
     assert len(recorder._recent) <= 4  # it doesn't collect ten minutes of pictures
+
+
+@pytest.mark.parametrize("at", [25, 28, 56])
+def test_a_clip_goes_on_after_the_event(tmp_path, at):
+    """28 / 30 + 3 - 3 is a tiny bit more than 28 / 30, so compare the times themselves."""
+    recorder = EventClipRecorder(tmp_path, fps=30, before_s=2, after_s=3)
+    for i in range(at, at + 120):
+        recorder.process(frame(), [event()] if i == at else [], i / 30)
+    assert length(recorder.clips[0]) in (91, 92)  # the event itself, and 3 seconds
+
+
+@pytest.mark.parametrize("fps", [119.947, 239.934])
+def test_slow_motion_from_a_phone_can_be_saved(tmp_path, fps):
+    writer = VideoWriter(tmp_path / "slow.mp4", fps, SIZE)
+    writer.write(frame(), 0.0)
+    writer.close()
+    assert length(tmp_path / "slow.mp4") == 1
+
+
+def test_a_video_cut_off_by_a_full_disk_is_an_error(tmp_path):
+    class DiskIsFull:
+        def write(self, picture):
+            pass
+
+        def release(self):
+            (tmp_path / "part.mp4").write_bytes(b"the first half of a video")
+
+    writer = VideoWriter(tmp_path / "part.mp4", FPS, SIZE)
+    writer._out = DiskIsFull()
+    writer.write(frame(), 0.0)
+    with pytest.raises(OSError, match="Is the disk full"):
+        writer.close()

@@ -395,7 +395,8 @@ def started(monkeypatch):
     def start(flags=""):
         served = []
         monkeypatch.setattr(sys, "argv", ["flowcount-web", *flags.split()])
-        monkeypatch.setattr("uvicorn.run", lambda app, **_: served.append(app))
+        monkeypatch.setattr("uvicorn.Server.run", lambda self, **_: served.append(self.config.app))
+        monkeypatch.setattr(server.socket, "create_server", lambda *_, **__: None)
         monkeypatch.setattr(server.signal, "signal", lambda *_: None)
         server.main()
         return served[0]
@@ -461,3 +462,101 @@ def test_options_that_need_a_video_say_so(option, capsys):
     with pytest.raises(SystemExit):
         server.parse_arguments(option.split())
     assert f"{option.split()[0]} needs --input" in capsys.readouterr().err
+
+
+def test_a_taken_port_is_noticed_before_anything_starts(monkeypatch):
+    """Or a second dashboard would empty the files that the first one is writing."""
+    parts = []
+    monkeypatch.setattr(server, "sample_engine", lambda: parts.append("engine"))
+
+    def taken(*_, **__):
+        raise OSError("Address already in use")
+
+    monkeypatch.setattr(sys, "argv", ["flowcount-web"])
+    monkeypatch.setattr(server.socket, "create_server", taken)
+    with pytest.raises(SystemExit, match="can't use port 8000"):
+        server.main()
+    assert not parts
+
+
+def test_an_open_page_does_not_hold_up_the_end(engine):
+    tick(engine)
+    route = next(r for r in build_app(engine).routes if getattr(r, "path", "") == "/video")
+
+    async def pictures():
+        seen = []
+        async for part in route.endpoint().body_iterator:
+            seen.append(part)
+            engine.closing = len(seen) == 2
+        return seen
+
+    assert len(asyncio.run(asyncio.wait_for(pictures(), 5))) == 2
+
+
+def test_the_page_says_so_if_something_could_not_be_saved(options):
+    engine = engine_for(options("--export-csv web.csv"))
+    engine.tick()
+
+    def disk_is_full():
+        raise OSError("No space left on device")
+
+    engine.analytics.exporters[0].close = disk_is_full
+    play(engine)
+    with pytest.raises(OSError, match="No space left"):
+        engine.tick()
+
+
+def test_a_video_does_not_run_out_while_every_frame_fails(options, blob_detector):
+    engine, detect = engine_for(options()), blob_detector.detect
+
+    def broken(frame):
+        raise RuntimeError("out of memory")
+
+    tick(engine, 10)
+    blob_detector.detect = broken
+    for _ in range(100):  # twice as many as the video has frames
+        with pytest.raises(RuntimeError):
+            engine.tick()
+    blob_detector.detect = detect
+    engine.tick()
+    assert engine.stats()["frame"] == 11  # it goes on where it was
+    play(engine)
+    counts = engine.stats()["counts"]
+    assert (engine.stats()["frame"], counts["in"], counts["out"]) == (50, 1, 1)
+
+
+def test_a_camera_sets_the_pace_itself(camera):
+    ticks = []
+    camera.tick = lambda: ticks.append(1)
+    camera.start()
+    time.sleep(0.4)
+    camera.stop()
+    assert len(ticks) > 0.4 * camera.source.fps * 3  # so there is time to catch up
+
+
+def test_the_dashboard_never_overwrites_the_input_video(options, road_video):
+    before = road_video.read_bytes()
+    with pytest.raises(ValueError, match="is the input video itself"):
+        engine_for(options("--export-csv road.mp4"))
+    assert road_video.read_bytes() == before
+
+
+def test_a_stay_is_not_lost_when_its_zone_is_moved(camera, tmp_path):
+    camera.open_exporters = lambda: [SQLiteExporter(tmp_path / "web.db")]
+    corners = ((0, 0), (320, 0), (320, 240), (0, 240))
+    camera.layout = Layout((320, 240), zones=[ZoneSpec("bay", corners)])
+    parked = Detection([100, 100, 160, 140], "truck", 0.9)
+    camera.detector = SimpleNamespace(detect=lambda frame: [parked])
+    tick(camera, 50)
+    camera.change_layout(Layout((320, 240), zones=[ZoneSpec("bay", (*corners[:3], (5, 240)))]))
+    tick(camera)
+    kinds = sqlite3.connect(tmp_path / "web.db").execute("SELECT kind FROM events").fetchall()
+    assert kinds.count(("zone_exit",)) == 1
+
+
+def test_half_a_video_does_not_pass_for_a_whole_one(options):
+    engine = engine_for(options())
+    engine.duration = 10.0  # its header says 10 seconds, but there are only 2
+    play(engine)
+    with pytest.raises(OSError, match="road.mp4 ended after 2 s of 10 s; it may be damaged"):
+        engine.tick()

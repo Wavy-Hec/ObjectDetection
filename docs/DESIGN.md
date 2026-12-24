@@ -243,7 +243,8 @@ With `--live`, the pause between two rounds of attempts grows from 0.5 to 10 sec
 | `CAMERA_COLUMN_S` | 60 | The length for a camera |
 | `COLUMNS_KEPT` | 60 | Columns in the chart |
 
-A sign on the page stays red for 8 seconds after a wrong-way driver.
+A sign on the page stays red for 8 seconds after a wrong-way driver. The chart of a camera
+shows at least the last 15 minutes.
 
 ### Other rules
 
@@ -290,6 +291,8 @@ A sign on the page stays red for 8 seconds after a wrong-way driver.
 - Whoever is still in a zone when the video ends gets a `zone_exit` event, too.
 - In the dashboard, the chart and the table by type add up all lines. A vehicle that
   crosses two lines is in them twice.
+- A line or zone has to be in the picture at least partly. Its name can have 100 characters.
+- A CSV file is replaced by the next run that has the same name.
 
 ## Tests
 

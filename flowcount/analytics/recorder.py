@@ -57,7 +57,7 @@ class EventClipRecorder:
         self.clips: list[Path] = []
         self._recent: deque[tuple[float, np.ndarray]] = deque()
         self._writer: VideoWriter | None = None
-        self._stop_at = 0.0
+        self._event_at = 0.0
 
     def process(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
         """Feed every frame here, with the events that happened in it."""
@@ -71,7 +71,7 @@ class EventClipRecorder:
 
         trigger = next((e for e in events if self.only is None or e.kind in self.only), None)
         if trigger is not None:
-            self._stop_at = timestamp + self.after_s
+            self._event_at = timestamp
             if self._writer is not None and self._writer.seconds > self.MAX_CLIP_S:
                 self._finish_clip()
             if self._writer is None:
@@ -82,7 +82,7 @@ class EventClipRecorder:
 
         if self._writer is not None:
             self._writer.write(frame, timestamp)
-            if not self._stop_at - self.after_s <= timestamp < self._stop_at:
+            if not 0 <= timestamp - self._event_at < self.after_s:
                 self._finish_clip()
         else:
             self._recent.append((timestamp, frame))

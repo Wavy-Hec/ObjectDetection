@@ -82,17 +82,14 @@ class Pipeline:
             timestamp: When this frame was, in seconds: ``video.timestamp``.
                 Without it, now.
         """
-        self.frame_index += 1
         if timestamp is None:
             timestamp = time.time()
 
-        detection_ran = (self.frame_index - 1) % self.detect_every == 0
-        if detection_ran:
-            detections = self.detector.detect(frame)
-            tracks = self.tracker.update(detections)
-        else:
-            detections = []
-            tracks = self.tracker.predict_only()
+        detection_ran = self.frame_index % self.detect_every == 0
+        # This comes first because it can fail. The same frame can then be tried again.
+        detections = self.detector.detect(frame) if detection_ran else []
+        self.frame_index += 1
+        tracks = self.tracker.update(detections) if detection_ran else self.tracker.predict_only()
 
         events = self.analytics_manager.update(
             FrameContext(tracks, self.frame_index, timestamp, frame)

@@ -23,7 +23,8 @@ class VideoWriter:
 
     def __init__(self, path: str | Path, fps: float, size: tuple[int, int]):
         self.path = Path(path)
-        self.fps = fps
+        # MPEG-4 can't store a rate like 119.947. Above 65, two decimals are what fits.
+        self.fps = fps = round(fps, 2) if fps > 65 else fps
         self.path.parent.mkdir(parents=True, exist_ok=True)
         codec = "MJPG" if self.path.suffix.lower() == ".avi" else "mp4v"
         fourcc = cv2.VideoWriter.fourcc(*codec)
@@ -51,3 +52,6 @@ class VideoWriter:
 
     def close(self) -> None:
         self._out.release()
+        # OpenCV says nothing if the disk is full, but then nobody can open the file.
+        if self.frames_written and not cv2.VideoCapture(str(self.path)).isOpened():
+            raise OSError(f"{self.path} could not be saved completely. Is the disk full?")

@@ -3,6 +3,7 @@
 import csv
 import json
 import sqlite3
+import time
 
 import pytest
 
@@ -177,3 +178,22 @@ def test_the_database_is_saved_along_the_way(tmp_path, one_frame):
     assert on_disk.execute("SELECT count(*) FROM tracks").fetchone() == (SQLiteExporter.SAVE_EVERY,)
     on_disk.close()
     exporter.close()
+
+
+def test_a_database_in_use_holds_up_the_count_only_once(tmp_path, one_frame, monkeypatch):
+    monkeypatch.setattr(SQLiteExporter, "PATIENCE_S", 0.4)
+    exporter = SQLiteExporter(tmp_path / "traffic.db")
+    other = sqlite3.connect(tmp_path / "traffic.db", isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    started = time.monotonic()
+    for _ in range(10):
+        exporter.write_events(one_frame[1])
+    assert time.monotonic() - started < 1.2  # and not 10 x 0.4 seconds
+    other.execute("ROLLBACK")
+    exporter.close()
+    assert other.execute("SELECT count(*) FROM events").fetchone() == (10 * len(one_frame[1]),)
+
+
+def test_the_events_of_two_runs_never_share_a_file(tmp_path):
+    names = [CSVExporter(tmp_path / f"counts.{day}").events_path for day in ("monday", "tuesday")]
+    assert names[0] != names[1]

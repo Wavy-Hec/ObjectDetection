@@ -40,6 +40,12 @@ OVERRIDES = {
 }
 
 
+def at_least_one(text: str) -> int:
+    if int(text) < 1:
+        raise argparse.ArgumentTypeError("should be 1 or more")
+    return int(text)
+
+
 def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     """The flags that both ``flowcount`` and ``flowcount-web`` understand."""
     group = parser.add_argument_group("what to look for")
@@ -65,7 +71,7 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
         f"computer can manage (at least every {MAX_LIVE_DETECT_EVERY}rd frame)",
     )
     group.add_argument(
-        "--detect-every", type=int, metavar="N", help="run YOLO on every Nth frame only"
+        "--detect-every", type=at_least_one, metavar="N", help="run YOLO on every Nth frame only"
     )
 
     group = parser.add_argument_group("tracking")
@@ -84,6 +90,10 @@ def resolve_config(args: argparse.Namespace) -> AppConfig:
         if value is not None:
             config.set(section, setting, value)
     return config
+
+
+def is_same_file(path: str, other: str) -> bool:
+    return os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)
 
 
 def is_sample(args: argparse.Namespace) -> bool:
