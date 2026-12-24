@@ -1,0 +1,23 @@
+# The dashboard with YOLO on an NVIDIA Jetson with JetPack 6. For JetPack 7 see docs/jetson.md.
+# Not tried on a Jetson yet.
+#
+#   docker build -f Dockerfile.jetson -t flowcount-jetson .
+#   docker run --rm --runtime nvidia -p 127.0.0.1:7860:7860 flowcount-jetson
+
+# Has PyTorch and TensorRT for this GPU.
+FROM ultralytics/ultralytics:latest-jetson-jetpack6
+
+WORKDIR /app
+COPY pyproject.toml README.md LICENSE config.yaml ./
+COPY flowcount ./flowcount
+
+# The image has the OpenCV build without windows. FlowCount brings the other one, and both
+# use the same folder, so remove that and put the first one back.
+RUN python3 -m pip install ".[web]" \
+    && python3 -m pip uninstall -y opencv-python \
+    && python3 -m pip install --no-deps --force-reinstall opencv-python-headless
+
+EXPOSE 7860
+
+ENTRYPOINT ["flowcount-web", "--host", "0.0.0.0", "--port", "7860"]
+CMD ["--read-only"]

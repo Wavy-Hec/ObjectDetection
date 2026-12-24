@@ -7,6 +7,9 @@ Three kinds of model work:
 * YOLO-World looks for anything you name, such as "forklift". It is much slower,
   and used only when you ask for something that is not on that list.
 * A model you trained yourself knows whatever you taught it.
+
+YOLO can also export these to other formats, which are faster on some computers:
+OpenVINO, ONNX (.onnx) and TensorRT (.engine). docs/jetson.md is about the last one.
 """
 
 from __future__ import annotations
@@ -19,7 +22,7 @@ from typing import Any
 
 import numpy as np
 
-from .boxes import overlap
+from .boxes import iou
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +42,9 @@ _COCO = (
 )
 COCO_CLASSES: set[str] = set(_COCO.split(", "))
 
+# How the name of a model ends: as published, and after an export. OpenVINO makes a folder.
+_ENDING = r"(\.pt|\.onnx|\.engine|_openvino_model/?)"
+
 
 @dataclass(eq=False)
 class Detection:
@@ -57,15 +63,18 @@ def needs_yolo_world(target_classes: set[str] | None) -> bool:
 
 
 def is_official(model_name: str) -> bool:
-    """True for the models Ultralytics publishes, such as yolo11n.pt: they all know COCO's 80."""
-    return bool(re.fullmatch(r"yolov?\d+[a-z]?u?(-seg)?\.pt", Path(model_name).name.lower()))
+    """True for the models Ultralytics publishes, such as yolo11n.pt: they all know COCO's 80.
+
+    An export of one, such as yolo11n.onnx, knows the same.
+    """
+    return bool(re.fullmatch(rf"yolov?\d+[a-z]?u?(-seg)?{_ENDING}", Path(model_name).name.lower()))
 
 
-def keep_surest(detections: list[Detection], most_overlap: float = 0.5) -> list[Detection]:
-    """Of boxes that overlap by more than this, keep only the surest, whatever its class."""
+def keep_most_confident(detections: list[Detection], max_iou: float = 0.5) -> list[Detection]:
+    """If boxes overlap by more than this, keep only the most confident one of any class."""
     kept: list[Detection] = []
     for found in sorted(detections, key=lambda d: -d.confidence):
-        if all(overlap(found.bbox, other.bbox) <= most_overlap for other in kept):
+        if all(iou(found.bbox, other.bbox) <= max_iou for other in kept):
             kept.append(found)
     return kept
 
@@ -129,22 +138,23 @@ class ObjectDetector:
         Args:
             model_name: Weights file, e.g. yolo11n.pt (fastest) to yolo11x.pt
                 (most accurate), or one you trained. The official ones are
-                downloaded on first use.
+                downloaded on first use. Or a model exported by YOLO.
             conf_threshold: Drop boxes YOLO is less sure of than this. Raised to
                 0.35 for YOLO-World.
             img_size: The picture is shrunk to this size for YOLO. Bigger finds
-                smaller vehicles, and is slower.
+                smaller vehicles, and is slower. Most exports have one fixed size.
             use_segmentation: Also find the exact shape of each object (not with
                 YOLO-World).
             target_classes: Classes to look for; None means all the model knows.
                 With an official model, any name outside COCO switches to YOLO-World.
-            use_half: Half precision on a GPU: about as accurate, and faster.
+            use_half: Half precision on a GPU: about as accurate, and faster. An
+                exported model keeps the precision it was exported with.
             device: "auto" (a GPU if there is one), "cpu", "cuda" or "cuda:1".
             min_box_size: Drop boxes narrower or lower than this; they are mostly
                 noise. In pixels of a 1280x720 picture, and in proportion for
                 other sizes.
-            nms_iou: Of two boxes of one class that overlap more than this, keep
-                only the surer one.
+            nms_iou: If two boxes of one class overlap more than this, keep only
+                the more confident one.
             strict_classes: What to do if a model you trained doesn't know one of
                 the ``target_classes``: raise an error, or (False) look for
                 everything it does know.
@@ -169,8 +179,8 @@ class ObjectDetector:
         if use_segmentation and self.is_world_model:
             logger.warning("YOLO-World can't find exact shapes, so --segmentation does nothing")
         self.use_segmentation = use_segmentation and not self.is_world_model
-        if self.use_segmentation and not model_name.endswith("-seg.pt"):
-            model_name = model_name.replace(".pt", "-seg.pt")
+        if self.use_segmentation and "-seg" not in Path(model_name).name:
+            model_name = re.sub(rf"{_ENDING}$", r"-seg\1", model_name)
 
         self.model_name = model_name
         self.model: Any = None
@@ -193,6 +203,9 @@ class ObjectDetector:
             ) from missing
 
         model = YOLO(self.model_name)
+        exported = isinstance(model.model, str | Path)  # not loaded yet, only its name is known
+        if exported and self.is_world_model:
+            raise ValueError("YOLO-World only works as a .pt file, not as an exported one")
         if self.is_world_model and self.target_classes:
             prompts = {WORLD_CLASS_PROMPTS.get(c, c): c for c in sorted(self.target_classes)}
             self._label_of_prompt = prompts
@@ -215,8 +228,11 @@ class ObjectDetector:
             raise RuntimeError(
                 "PyTorch can't use an NVIDIA GPU here. See https://pytorch.org/get-started/locally/"
             )
-        model.to(self.device)
-        if self.device == "cpu" and re.search(r"\d[lx]u?(-seg)?\.pt$", self.model_name):
+        if self.device == "cpu" and self.model_name.endswith(".engine"):
+            raise RuntimeError(f"{self.model_name} only runs on an NVIDIA GPU")
+        if not exported:
+            model.to(self.device)
+        if self.device == "cpu" and re.search(rf"\d[lx]u?(-seg)?{_ENDING}$", self.model_name):
             logger.warning("%s will be slow without a GPU; try yolo11n.pt", self.model_name)
 
         self._options = {
@@ -230,7 +246,10 @@ class ObjectDetector:
             self._options["classes"] = [
                 i for i, name in model.names.items() if name.lower() in self.target_classes
             ]
-        if self._use_half and self.device.startswith("cuda"):
+        if exported:
+            self._options["device"] = self.device  # there is no to() for these
+            self._try_out(model)
+        elif self._use_half and self.device.startswith("cuda"):
             # Newer ultralytics versions renamed half=True to quantize=16.
             half = {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
             self._options.update(half)
@@ -242,6 +261,23 @@ class ObjectDetector:
             self.device,
             ", ".join(sorted(self.target_classes or model.names.values())),
         )
+
+    def _try_out(self, model: Any) -> None:
+        """Run an exported model once. YOLO only opens it now, so a bad file is noticed here."""
+        try:
+            model(np.zeros((self.img_size, self.img_size, 3), np.uint8), **self._options)
+        except Exception as problem:  # each kind of file fails in its own way
+            raise RuntimeError(
+                f"{self.model_name} can't be used here ({problem}). Try exporting it again"
+            ) from problem
+        size = max(model.predictor.imgsz)
+        if size != self.img_size:
+            logger.warning(
+                "%s was exported for a picture size of %d, so %d is not used",
+                self.model_name,
+                size,
+                self.img_size,
+            )
 
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """Find everything of interest in one BGR frame."""
@@ -267,5 +303,5 @@ class ObjectDetector:
                     mask=None if masks is None else masks[i],
                 )
             )
-        # YOLO-World often finds one object under several names, so keep only the surest box.
-        return keep_surest(detections) if self.is_world_model else detections
+        # YOLO-World often finds one object under several names.
+        return keep_most_confident(detections) if self.is_world_model else detections

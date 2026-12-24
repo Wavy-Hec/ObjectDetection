@@ -10,7 +10,8 @@ from flowcount.detector import (
     COCO_CLASSES,
     Detection,
     ObjectDetector,
-    keep_surest,
+    is_official,
+    keep_most_confident,
     needs_yolo_world,
 )
 
@@ -32,17 +33,17 @@ def test_coco_classes_sane():
     assert len(COCO_CLASSES) == 80
 
 
-def test_of_two_boxes_on_one_object_the_surer_one_stays():
+def test_of_two_boxes_on_one_object_the_more_confident_one_stays():
     sure = Detection([0, 0, 100, 100], "person", 0.9)
     unsure = Detection([5, 5, 105, 105], "badge", 0.6)
-    assert keep_surest([unsure, sure]) == [sure]
+    assert keep_most_confident([unsure, sure]) == [sure]
 
 
 def test_boxes_that_are_apart_both_stay():
     person = Detection([0, 0, 50, 50], "person", 0.9)
     car = Detection([200, 200, 260, 260], "car", 0.8)
-    assert keep_surest([person, car]) == [person, car]
-    assert keep_surest([]) == []
+    assert keep_most_confident([person, car]) == [person, car]
+    assert keep_most_confident([]) == []
 
 
 class Numbers:
@@ -70,6 +71,8 @@ def yolo(monkeypatch):
         boxes=[[10, 10, 90, 70, 0.8, 2]],
         masks=None,
         names=None,
+        exported_size=640,  # for a model that isn't a .pt file
+        broken=None,
     )
 
     class Model:
@@ -78,8 +81,12 @@ def yolo(monkeypatch):
         def __init__(self, name):
             fake.name = name
             self.names = fake.names or self.names
+            self.model = object() if name.endswith(".pt") else name
+            self.predictor = types.SimpleNamespace(imgsz=[384, fake.exported_size])
 
         def to(self, device):
+            if isinstance(self.model, str):
+                raise TypeError("should be a *.pt PyTorch model to run this method")
             fake.device = device
 
         def set_classes(self, prompts):
@@ -87,6 +94,8 @@ def yolo(monkeypatch):
             self.names = dict(enumerate(prompts))
 
         def __call__(self, frame, **options):
+            if fake.broken:
+                raise fake.broken
             fake.calls.append(options)
             boxes = types.SimpleNamespace(data=Numbers(fake.boxes))
             return [types.SimpleNamespace(boxes=boxes, masks=fake.masks, names=self.names)]
@@ -242,8 +251,69 @@ def test_a_model_you_trained_may_know_the_usual_types_and_more(yolo, asked):
 
 @pytest.mark.parametrize(
     ("name", "slow"),
-    [("my_model.pt", 0), ("yolo11n.pt", 0), ("yolo11l.pt", 1), ("yolo11x-seg.pt", 1)],
+    [
+        ("my_model.pt", 0),
+        ("yolo11n.pt", 0),
+        ("yolo11l.pt", 1),
+        ("yolo11x-seg.pt", 1),
+        ("yolo11x.onnx", 1),
+    ],
 )
 def test_only_large_models_are_called_slow(yolo, caplog, name, slow):
     ObjectDetector(name).load()
     assert ("will be slow" in caplog.text) == bool(slow)
+
+
+EXPORTED = ["yolo11n.onnx", "yolo11n.engine", "yolo11n_openvino_model"]
+
+
+@pytest.mark.parametrize("name", [*EXPORTED, "models/yolo11n_openvino_model/", "yolo11s-seg.onnx"])
+def test_an_export_of_an_official_model_is_official(name):
+    assert is_official(name)
+    assert not is_official(name.replace("yolo11", "best"))
+
+
+@pytest.mark.parametrize("name", EXPORTED)
+def test_an_exported_model_is_told_the_device_and_no_precision(yolo, name):
+    yolo.gpu = True
+    (found,) = ObjectDetector(name, device="cuda:1", target_classes={"car"}).detect(FRAME)
+    options = yolo.calls[-1]
+    assert found.class_label == "car"
+    assert options["device"] == "cuda:1" and options["classes"] == [2]
+    assert not {"half", "quantize"} & set(options)
+
+
+def test_an_exported_model_is_opened_by_load(yolo):
+    yolo.broken = TypeError("the file is truncated")
+    with pytest.raises(RuntimeError, match=r"can't be used here \(the file is truncated\)"):
+        ObjectDetector("yolo11n.onnx").load()
+
+
+@pytest.mark.parametrize(("asked", "warned"), [(640, False), (960, True)])
+def test_a_picture_size_that_an_exported_model_ignores(yolo, caplog, asked, warned):
+    ObjectDetector("yolo11n.onnx", img_size=asked).load()
+    assert ("exported for a picture size of 640, so 960 is not used" in caplog.text) == warned
+
+
+@pytest.mark.parametrize("gpu", [True, False])
+def test_an_engine_does_not_run_on_a_cpu(yolo, gpu):
+    yolo.gpu = gpu
+    with pytest.raises(RuntimeError, match=r"yolo11n\.engine only runs on an NVIDIA GPU"):
+        ObjectDetector("yolo11n.engine", device="cpu" if gpu else "auto").load()
+
+
+@pytest.mark.parametrize(
+    ("name", "used"),
+    [
+        ("yolo11n.onnx", "yolo11n-seg.onnx"),
+        ("yolo11n-seg.onnx", "yolo11n-seg.onnx"),
+        ("yolo11n_openvino_model", "yolo11n-seg_openvino_model"),
+    ],
+)
+def test_segmentation_uses_the_exported_model_for_shapes(name, used):
+    assert ObjectDetector(name, use_segmentation=True).model_name == used
+
+
+def test_an_exported_yolo_world_is_refused(yolo):
+    with pytest.raises(ValueError, match="only works as a .pt file"):
+        ObjectDetector("yolov8x-worldv2.onnx", target_classes={"forklift"}).load()
