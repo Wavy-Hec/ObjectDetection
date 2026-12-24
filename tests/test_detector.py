@@ -195,9 +195,10 @@ def test_a_model_you_trained_is_asked_for_everything_it_knows(yolo):
 def test_a_class_of_a_model_you_trained_can_be_picked(yolo):
     yolo.names = {0: "Vehicle", 1: "Cyclist"}
     yolo.boxes = [[10, 10, 90, 70, 0.8, 1]]
-    ObjectDetector("mytraffic.pt", target_classes={"cyclist"}).detect(FRAME)
+    (found,) = ObjectDetector("mytraffic.pt", target_classes={"cyclist"}).detect(FRAME)
     assert yolo.name == "mytraffic.pt"  # and not YOLO-World
     assert yolo.calls[0]["classes"] == [1]
+    assert found.class_label == "cyclist"  # in small letters, like everywhere else
 
 
 def test_a_class_your_model_does_not_know_is_an_error(yolo):

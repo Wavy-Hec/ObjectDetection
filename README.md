@@ -450,7 +450,7 @@ Put `BusiestMoment()` in the list next to `line`, and the report at the end incl
 
 ## How it works
 
-YOLO11 finds the vehicles in each frame. The tracker is my own version of SORT. It predicts where each vehicle should be by now, and matches the new boxes with those predictions. It does this in two rounds, like ByteTrack: first with the boxes YOLO is sure of, then with the rest. That way a car keeps its number when something hides it for a moment. A vehicle is counted when its middle has clearly left the line behind, so a bus that waits on the line counts once.
+YOLO11 finds the vehicles in each frame. The tracker was written for this project and follows the ideas of SORT. It predicts where each vehicle should be by now, and matches the new boxes with those predictions. It does this in two rounds, like ByteTrack: first with the boxes YOLO is sure of, then with the rest. That way a car keeps its number when something hides it for a moment. A vehicle is counted when its middle has clearly left the line behind, so a bus that waits on the line counts once.
 
 The command line and the dashboard run the same [pipeline](flowcount/pipeline.py). Tracking and counting take one or two milliseconds per frame, so the speed you get mostly depends on YOLO.
 

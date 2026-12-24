@@ -42,7 +42,8 @@ Several things could give one vehicle two numbers, and so two counts:
   used.
 - It is a bicycle or a motorcycle, and YOLO draws a second box around the rider. The two
   become one box. From far away YOLO often sees only the rider, so a person can turn into
-  a bicycle and keep the number.
+  a bicycle and keep the number. If YOLO overlooks the rider or the bike for a moment, the
+  other one lies inside the box around both, and is taken for a part of it.
 - It is so fast that its box doesn't overlap the last one. After one sighting there
   is no speed to predict with, so both boxes are made larger for the second match.
 - It passes behind something. On the way there its box gets narrower. From the moment
@@ -81,17 +82,26 @@ A vehicle is in a zone when the middle of the lower edge of its box is inside it
 (`analytics/zones.py`). That is about where it touches the road. The middle of the
 box would be wrong, because a tall truck in the next lane reaches into the zone.
 
-One stay has to count as one visit. Parked vehicles need three extra rules for that:
+One stay has to count as one visit. Parked vehicles need some extra rules for that:
 
-- A vehicle has left when it is detected outside, and less than half of its box is still
-  where it was. The first alone isn't enough. When a truck passes in front of a parked
-  car, only the car's roof can be seen, and the lower edge of that box may be outside.
+- A vehicle enters or leaves only when YOLO sees it there. While it is hidden, the tracker
+  can only guess where it is.
+- To leave, it also has to have moved: less than half of its box may still be where it was.
+  When a truck passes in front of a parked car, only the car's roof can be seen, and the
+  lower edge of that box may be outside.
+- A vehicle that drives away from a low camera gets smaller, and its box stays inside the
+  old one. So it has also left when three sides of its box have moved. Something in front
+  of a parked car moves only one side or two.
 - A parked vehicle may be hidden for up to 10 seconds. One that was moving when it was
   last seen has left after `max_age` frames.
-- If a vehicle is first seen inside the zone, in the same place as one that is already
-  there, it is taken for that vehicle. This happens when the tracker loses a parked car
-  and gives it a new number, or when YOLO sees a truck and its trailer as one vehicle at
-  first and as two later on.
+- If a vehicle is first seen in the same place as one that is already there, it is taken
+  for that vehicle. This happens when the tracker loses a parked car and gives it a new
+  number, or when YOLO sees a truck and its trailer as one vehicle at first and as two
+  later on.
+- In a row of parked cars, each box covers half of the next. So if both can be seen, they
+  are taken for one only if one box lies almost entirely inside the other. For trucks and
+  buses half is enough, because of the trailers. Vehicles that are found in the same frame
+  are always two.
 
 ## Which lines are used
 
@@ -193,6 +203,7 @@ are treated the same, and so are small and large videos.
 |---|---|---|
 | `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. The same goes for bicycles and motorcycles |
 | `FEET_BELOW_BIKE` | 0.1 | How far a rider's feet may be below the box of the bike |
+| `RIDER_INSIDE` | 0.7 | If YOLO sees only the rider or only the bike, this much of that box has to be inside the box around both |
 | `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side for the second match, for every frame since YOLO last looked. With `--detect-every 3` that is 0.9 |
 | `DETECTION_ERROR` | 0.03 | How far off a detected box usually is |
 | `SPEED_CHANGE` | 0.02 | How much a speed usually changes in one frame |
@@ -201,6 +212,8 @@ are treated the same, and so are small and large videos.
 | `FORGET_AFTER_FRAMES` | 300 | Frames until a line forgets a vehicle it no longer sees. If `max_age` is longer, that counts |
 | `EXIT_MARGIN` | 0.1 | How far outside a zone counts as left |
 | `SAME_PLACE` | 0.5 | A vehicle in a zone hasn't moved while this much of its box is where it was. Two boxes are in the same place if this much of one is inside the other |
+| `SIDE_MOVED` | 0.2 | How far a side of its box has to be from where it was to count as moved, as a fraction of its size |
+| `SAME_VEHICLE` | 0.8 | Two vehicles in a zone that can both be seen are one only if this much of one box is inside the other. For trucks and buses `SAME_PLACE` is enough |
 | `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it stood |
 | `CLOCK_WAS_SET_S` | 3600 | More seconds than this between two frames don't count as a stay: somebody has set the computer's clock |
 | `MAX_LIVE_DETECT_EVERY` | 3 | With `--live`, YOLO runs at least on every third frame |
@@ -268,7 +281,8 @@ shows at least the last 15 minutes.
   half only the surest is kept.
 - Unknown names in `config.yaml` or a layout file are errors.
 - A person counts as the rider of a bicycle or motorcycle when the middle of their box is
-  over it, their head is above it and their feet are on it.
+  over it, their head is above it and their feet are on it. So somebody who walks past
+  right behind a parked bike can be taken for its rider for a moment.
 - A strip shows at most 300 rows for all lines together.
 - The heatmap shows the square root of the time. A place with half the heat of the hottest
   one was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3%

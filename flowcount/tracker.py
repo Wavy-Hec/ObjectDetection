@@ -15,7 +15,8 @@ Four rules keep one vehicle from getting two numbers:
 * When YOLO draws two boxes on one vehicle, one as a car and one as a truck,
   only the surer box is used.
 * YOLO boxes the person on a bicycle or motorcycle separately. The two become one
-  box around both, with the name of the bike.
+  box around both, with the name of the bike. If it overlooks one of them for a
+  moment, the other still belongs to the same track.
 * A vehicle seen only once has no known speed yet, so its box is grown for the
   second match. Otherwise the new box of a fast car doesn't overlap the old one, and the
   car gets a second number.
@@ -36,7 +37,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .boxes import grow, overlap, overlaps
+from .boxes import grow, overlap, overlaps, share_inside
 from .detector import Detection
 from .motion import BoxMotion
 
@@ -52,6 +53,10 @@ BIKES = ("bicycle", "motorcycle")
 # How far below the bike's box a rider's feet may be, as a fraction of its height.
 # Anybody with their feet lower than that is standing in front of it.
 FEET_BELOW_BIKE = 0.1
+
+# When YOLO sees only the rider or only the bike, that box is much smaller than the one
+# around both. It belongs to them if this much of it lies inside.
+RIDER_INSIDE = 0.7
 
 # How far to grow a box on every side while its track has no speed yet: this fraction
 # of its size, for every frame since YOLO last looked.
@@ -147,6 +152,21 @@ class _Followed:
         self.confidence = det.confidence
         self._note(det)
 
+    def is_part_of(self, det: Detection) -> bool:
+        """Is one of the two a bike with its rider, and the other only one of them?"""
+        names = {self.label[0], det.class_label}
+        if names == {"person"} or not names <= {"person", *BIKES}:
+            return False
+        mine, theirs = self.motion.bbox, det.bbox
+        return max(share_inside(mine, theirs), share_inside(theirs, mine)) >= RIDER_INSIDE
+
+    def update_from_part(self, det: Detection) -> None:
+        """If YOLO saw only the rider, take both to be where they were expected."""
+        if det.class_label == "person":
+            self.motion.rate[2:] = 0  # they keep their size, as in miss()
+            det = Detection(self.motion.bbox, self.label[0], det.confidence, self.label[1])
+        self.update(det)
+
     def miss(self) -> None:
         """YOLO did not see it: it is probably behind something.
 
@@ -233,11 +253,16 @@ class Tracker:
         # and the tracks that are still without one.
         new, waiting = self._match(sure, self.followed, frames)
         _, hidden = self._match(unsure, waiting, frames)
-        for track in hidden:
-            track.miss()
         for det in new:
-            self.followed.append(_Followed(self._next_id, det))
-            self._next_id += 1
+            rider = next((t for t in hidden if t.time_since_update and t.is_part_of(det)), None)
+            if rider:
+                rider.update_from_part(det)
+            else:
+                self.followed.append(_Followed(self._next_id, det))
+                self._next_id += 1
+        for track in hidden:
+            if track.time_since_update:
+                track.miss()
 
         # Forget what nobody has seen for too long.
         self.followed = [t for t in self.followed if t.time_since_update <= self.max_age]
@@ -300,7 +325,7 @@ class Tracker:
         detections and the tracks that are left over.
         """
         if not detections or not tracks:
-            return detections, tracks
+            return list(detections), list(tracks)
 
         boxes = np.array([d.bbox for d in detections], dtype=float)
         states = np.array([t.motion.bbox for t in tracks])

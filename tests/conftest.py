@@ -34,8 +34,8 @@ class FakeTrack:
 
 @pytest.fixture
 def make_track():
-    def _make(track_id, bbox, class_label="person", velocity=(0.0, 0.0)):
-        return FakeTrack(track_id, list(bbox), class_label, velocity)
+    def _make(track_id, bbox, class_label="person", velocity=(0.0, 0.0), **more):
+        return FakeTrack(track_id, list(bbox), class_label, velocity, **more)
 
     return _make
 

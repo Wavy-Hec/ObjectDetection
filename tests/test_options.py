@@ -93,7 +93,7 @@ def test_an_impossible_flag_is_an_error(parse):
 
 
 def test_lookalikes_come_from_the_config(parse):
-    _, config = parse("", "tracker: {lookalikes: [cat, dog]}")
+    _, config = parse("", "tracker: {lookalikes: [cat, Dog]}")
     assert build_tracker(config).lookalikes == {"cat", "dog"}
 
 

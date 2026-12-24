@@ -336,3 +336,71 @@ def test_setting_the_computers_clock_is_not_a_stay(make_track, make_ctx, jump):
         events += zone.update(make_ctx([_car(make_track, 200)], i, seconds))
     assert [e.kind for e in events] == ["zone_enter"]
     assert zone.longest_stay == 48  # all but the second in which the clock was set
+
+
+def _watch(zone, make_ctx, frames):
+    events = []
+    for i, tracks in enumerate(frames):
+        events += zone.update(make_ctx(tracks, i, i / 10))
+    return [e.kind for e in events]
+
+
+# Two cars in a row, seen along the street: more than half of one box lies in the other.
+FRONT, BEHIND = [150, 150, 250, 250], [170, 120, 250, 200]
+
+
+def test_cars_parked_in_a_row_keep_their_own_visits(make_track, make_ctx):
+    """Something hides the second for a while, and it comes back with a new number."""
+    zone, frames = Zone(SQUARE, "z"), []
+    for i in range(300):
+        frames.append([make_track(1, FRONT, "car")])
+        if not 100 <= i < 150:
+            frames[-1].append(make_track(2 if i < 100 else 3, BEHIND, "car"))
+    assert _watch(zone, make_ctx, frames) == ["zone_enter"] * 2
+    assert zone.inside == 2
+
+
+def test_a_second_parked_car_that_is_found_later_is_a_visit_of_its_own(make_track, make_ctx):
+    zone, first = Zone(SQUARE, "z"), make_track(1, FRONT, "car")
+    _watch(zone, make_ctx, [[first]] * 10 + [[first, make_track(2, BEHIND, "car")]] * 10)
+    assert zone.inside == 2
+
+
+def test_a_parked_car_that_comes_back_half_hidden_is_the_same_visit(make_track, make_ctx):
+    """Its number is new, and at first only its roof can be seen: that box ends above the zone."""
+    zone, whole, roof = Zone(SQUARE, "z"), [180, 70, 240, 120], [180, 70, 240, 92]
+    frames = [[make_track(1, whole)]] * 100 + [[]] * 40
+    frames += [[make_track(2, roof)]] * 5 + [[make_track(2, whole)]] * 100
+    assert _watch(zone, make_ctx, frames) == ["zone_enter"]
+
+
+def test_a_new_number_on_the_way_through_is_the_same_visit(make_track, make_ctx):
+    """A lamp post hides it for two frames."""
+    zone, frames = Zone(SQUARE, "z"), []
+    for i in range(40):
+        x = 60 + 8 * i
+        car = make_track(1 if i < 16 else 2, [x - 30, 160, x + 30, 200])
+        frames.append([] if i in (16, 17) else [car])
+    assert _watch(zone, make_ctx, frames + [[]] * 40) == ["zone_enter", "zone_exit"]
+
+
+def test_a_truck_that_drives_away_from_the_camera_has_left(make_track, make_ctx):
+    """The camera is as high as the truck, so every box lies inside the one before."""
+    zone = Zone([(440, 650), (840, 650), (740, 475), (540, 475)], "z")  # 10 to 20 m away
+    frames = []
+    for i in range(100):
+        away = 9 + 0.4 * i  # meters
+        half = 1250 / away
+        box = [640 - half, 300, 640 + half, 300 + 3500 / away]
+        frames.append([make_track(1, box, "truck")])
+    assert _watch(zone, make_ctx, frames) == ["zone_enter", "zone_exit"]
+    assert zone.longest_visit_s < 5  # by eye 2.4: it has to move a little further first
+
+
+def test_a_vehicle_that_is_only_expected_in_the_zone_is_not_inside(make_track, make_ctx):
+    """A truck is hidden while it drives past, and the tracker's guess drifts into the zone."""
+    zone, frames = Zone(SQUARE, "z"), []
+    for i in range(10):
+        x = 20 + 15 * i
+        frames.append([make_track(1, [x, 160, x + 60, 200], "truck", time_since_update=i)])
+    assert _watch(zone, make_ctx, frames) == []

@@ -4,7 +4,7 @@
 
 `scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
 whether it has a GPU. These are from a cloud server with 4 CPU cores (Intel Xeon, 2.1 GHz)
-and no GPU. I haven't measured a GPU yet.
+and no GPU. There are no numbers for a GPU yet.
 
 ### Everything except YOLO
 

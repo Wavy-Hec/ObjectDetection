@@ -195,7 +195,7 @@ def build_tracker(config: AppConfig) -> Tracker:
         track_high_thresh=t.track_high_thresh,
         track_low_thresh=t.track_low_thresh,
         output_coast=t.output_coast,
-        lookalikes=t.lookalikes,
+        lookalikes=[name.lower() for name in t.lookalikes],
     )
 
 

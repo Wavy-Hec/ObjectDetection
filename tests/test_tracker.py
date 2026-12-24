@@ -353,3 +353,37 @@ def test_only_a_person_can_be_a_rider():
     bike, car = [100, 110, 150, 170], [60, 60, 190, 172]
     tracks = Tracker(min_hits=1).update([make_det(bike, "bicycle"), make_det(car, "car")])
     assert {t.class_label: t.bbox for t in tracks} == {"bicycle": bike, "car": car}
+
+
+def test_a_cyclist_keeps_one_number_while_yolo_overlooks_the_bike():
+    """Seen from the side, the person covers less than a third of the box around both."""
+    tracker, seen = Tracker(), set()
+    for i in range(60):
+        x = 100 + 7 * i
+        boxes = [make_det([x + 28, 80, x + 56, 130], "person")]
+        if i % 10 < 6:
+            boxes.append(make_det([x, 115, x + 75, 165], "bicycle"))
+        seen |= {(t.id, t.class_label) for t in tracker.update(boxes)}
+    assert seen == {(1, "bicycle")}
+
+
+def test_a_cyclist_keeps_one_number_while_yolo_overlooks_the_rider():
+    tracker, seen = Tracker(), set()
+    for i in range(60):
+        x = 100 + 7 * i
+        boxes = [make_det([x, 115, x + 45, 165], "bicycle")]
+        if i % 10 < 6:
+            boxes.append(make_det([x + 8, 20, x + 36, 130], "person"))
+        seen |= {(t.id, t.class_label) for t in tracker.update(boxes)}
+    assert seen == {(1, "bicycle")}
+
+
+def test_somebody_who_walks_past_a_cyclist_is_not_a_part_of_them():
+    """The cyclist is hidden for a moment, and the other person is next to where they were."""
+    tracker = Tracker()
+    for i in range(10):
+        tracker.update(rider(100 + 5 * i))
+    walker = make_det([190, 60, 215, 150], "person")
+    for _ in range(3):
+        tracks = tracker.update([walker])
+    assert [(t.id, t.class_label) for t in tracks] == [(2, "person")]

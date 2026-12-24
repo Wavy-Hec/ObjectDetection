@@ -261,7 +261,7 @@ class ObjectDetector:
             detections.append(
                 Detection(
                     bbox,
-                    self._label_of_prompt.get(name, name),
+                    self._label_of_prompt.get(name, name).lower(),  # some models say "Car"
                     confidence,
                     int(class_id),
                     mask=None if masks is None else masks[i],
