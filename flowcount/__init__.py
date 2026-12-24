@@ -5,6 +5,7 @@ shows how to use them in your own code.
 """
 
 from .analytics import (
+    AlertWebhook,
     AnalyticsManager,
     Analyzer,
     CSVExporter,
@@ -27,6 +28,7 @@ from .video_writer import VideoWriter
 __version__ = "0.6.0"
 
 __all__ = [
+    "AlertWebhook",
     "AnalyticsManager",
     "Analyzer",
     "CSVExporter",

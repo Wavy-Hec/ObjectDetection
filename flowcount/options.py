@@ -17,6 +17,7 @@ from pathlib import Path
 from . import __version__, sample
 from .analytics import AlertWebhook, CSVExporter, SQLiteExporter
 from .analytics.base import how_long
+from .analytics.webhook import check_address
 from .config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from .detector import COCO_CLASSES, ObjectDetector, is_official
 from .layout import Layout
@@ -151,9 +152,18 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--version", action="version", version=f"FlowCount {__version__}")
 
 
+def webhook_address(url: str) -> str:
+    try:
+        check_address(url)
+    except ValueError as problem:
+        raise argparse.ArgumentTypeError(problem) from None
+    return url
+
+
 def add_webhook_argument(group) -> None:
     group.add_argument(
         "--alert-webhook",
+        type=webhook_address,
         metavar="URL",
         help="send every alert to this web address, as JSON",
     )

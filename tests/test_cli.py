@@ -333,10 +333,6 @@ def test_full_disk_at_the_strip(road_video, monkeypatch, capsys):
         ("--input road.mp4 --zone 0,0,9,0,9,9 --strip s.jpg", "--strip needs a counting line"),
         ("--input road.mp4 --record-alerts clips", "--record-alerts needs something to alert on"),
         ("--input road.mp4 --alert-webhook https://a.example", "--alert-webhook needs something"),
-        (
-            "--input road.mp4 --zone 0,0,9,0,9,9 --stalled --alert-webhook a.example",
-            "cannot send alerts to 'a.example'",
-        ),
     ],
 )
 def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, command, message):
@@ -357,6 +353,16 @@ def test_flags_that_would_do_nothing(flags, capsys):
         flowcount(f"--input road.mp4 {flags}")
     assert stop.value.code == 2
     assert len(capsys.readouterr().err.splitlines()) == 2  # the usage and the error
+
+
+def test_wrong_webhook_address(road_video, tmp_path, capsys):
+    (tmp_path / "t.csv").write_text("earlier results")
+    outputs = "--export-csv t.csv --alert-webhook https://me:s3cret/hook"
+    with pytest.raises(SystemExit):
+        flowcount(f"--input road.mp4 {ZONE} --stalled {outputs}")
+    assert "alerts need an address like" in (error := capsys.readouterr().err)
+    assert "s3cret" not in error
+    assert (tmp_path / "t.csv").read_text() == "earlier results"
 
 
 @pytest.mark.parametrize("flag", ["--output", "--export-csv", "--export-db", "--heatmap"])

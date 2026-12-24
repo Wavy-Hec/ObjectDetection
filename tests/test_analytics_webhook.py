@@ -1,5 +1,6 @@
 """Alerts that are sent to a web address. These tests don't use the network."""
 
+import base64
 import json
 import re
 import socket
@@ -82,23 +83,62 @@ def test_three_tries(monkeypatch, caplog):
 
 def test_slow_server(monkeypatch, caplog):
     """Neither write_events() nor close() waits for it."""
-    answer = threading.Event()
-    monkeypatch.setattr(AlertWebhook, "_post", lambda *_: answer.wait(30))
+    busy, answer = threading.Event(), threading.Event()
+    monkeypatch.setattr(AlertWebhook, "_post", lambda *_: busy.set() or answer.wait(30))
     monkeypatch.setattr(AlertWebhook, "LAST_CHANCE_S", 0.2)
     webhook = AlertWebhook(URL)
+    webhook.write_events([DWELL])
+    busy.wait(30)
     for _ in range(2 * AlertWebhook.MAX_WAITING):
         webhook.write_events([DWELL])
     webhook.close()
     assert "too many are waiting" in caplog.text
-    assert "alerts could not be sent to example.com" in caplog.text
+    assert "101 alerts were not sent to example.com" in caplog.text
     answer.set()
     webhook._thread.join()  # before monkeypatch puts the real _post back
 
 
-@pytest.mark.parametrize("url", ["example.com/hook", "file:///etc/passwd", "ftp://example.com", ""])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "example.com/s3cret",
+        "file:///etc/passwd",
+        "ftp://example.com",
+        "https://",
+        "https://me:s3cret/hook",  # the host is missing, so the password looks like a port
+        "https://example.com/hook?token=s3cret x",
+        "https://example.com/straße?token=s3cret",
+        "",
+    ],
+)
 def test_wrong_address(url):
-    with pytest.raises(ValueError, match="http"):
+    with pytest.raises(ValueError, match="https://example.com/hook") as problem:
         AlertWebhook(url)
+    assert "s3cret" not in str(problem.value)
+
+
+def test_password_in_the_address(requests):
+    webhook = AlertWebhook("https://me:s3%20cret@example.com:8080/hook")
+    webhook.write_events([DWELL])
+    webhook.close()
+    (request,) = requests
+    assert request.full_url == "https://example.com:8080/hook"
+    assert base64.b64decode(request.get_header("Authorization").removeprefix("Basic ")) == (
+        b"me:s3 cret"
+    )
+
+
+def test_discard_does_not_wait(monkeypatch):
+    """The dashboard calls it while it is counting."""
+    answer, sent = threading.Event(), []
+    monkeypatch.setattr(AlertWebhook, "_post", lambda *_: answer.wait(30) and sent.append(1))
+    webhook = AlertWebhook(URL)
+    webhook.write_events([DWELL, STALLED])
+    webhook.discard()
+    assert sent == []
+    answer.set()
+    webhook._thread.join()
+    assert len(sent) == 2
 
 
 class LocalSocket(socket.socket):
@@ -110,7 +150,7 @@ class Server:
     """Answers HTTP requests at the other end of a pair of sockets, so that no port is opened."""
 
     def __init__(self):
-        self.answer = "200 OK"
+        self.answer = "HTTP/1.1 200 OK"
         self.requests = []
 
     def connect(self, *_, **__):
@@ -124,17 +164,18 @@ class Server:
         while len(body) < length:
             body += connection.recv(65536)
         self.requests.append((head.split()[0], json.loads(body)["kind"]))
-        connection.sendall(f"HTTP/1.1 {self.answer}\r\nContent-Length: 0\r\n\r\n".encode())
+        connection.sendall(f"{self.answer}\r\nContent-Length: 0\r\n\r\n".encode())
         connection.close()
 
 
 @pytest.mark.parametrize(
     ("answer", "tries"),
     [
-        ("200 OK", 1),
-        ("500 Internal Server Error", 3),
+        ("HTTP/1.1 200 OK", 1),
+        ("HTTP/1.1 500 Internal Server Error", 3),
         # Python would follow it without the alert, and report success.
-        ("302 Found\r\nLocation: http://example.com/", 3),
+        ("HTTP/1.1 302 Found\r\nLocation: http://example.com/", 3),
+        ("this is no web server", 3),
     ],
 )
 def test_over_http(monkeypatch, caplog, answer, tries):
@@ -143,7 +184,7 @@ def test_over_http(monkeypatch, caplog, answer, tries):
     monkeypatch.setattr(socket, "create_connection", server.connect)
     monkeypatch.setattr(AlertWebhook, "PAUSES_S", (0, 0, 0))
     webhook = AlertWebhook("http://example.com/hook")
-    webhook.write_events([DWELL])
+    webhook.write_events([DWELL, STALLED])
     webhook.close()
-    assert server.requests == [(b"POST", "dwell")] * tries
+    assert server.requests == [(b"POST", "dwell")] * tries + [(b"POST", "stalled")] * tries
     assert ("Alert not sent to example.com" in caplog.text) == (tries > 1)
