@@ -126,7 +126,7 @@ These are for `--learn-layout`.
 - If the video ends while an alert is on, there is no `_clear` event.
 - An alert that `--alert-webhook` can't send in three tries is dropped, and the log says so.
 - If the zone has several alerts at once, the picture and the dashboard show the most urgent
-  one: `intrusion`, then `stalled`, `congestion` and `dwell`.
+  one: `intrusion`, then `stalled`, `congestion`, `debris` and `dwell`.
 - The log and the list in the dashboard don't show `dwell_clear` and `intrusion_clear`, because
   the `zone_exit` that comes with them says the same.
 
@@ -134,12 +134,33 @@ These are for `--learn-layout`.
 |---|---|---|
 | `STALLED_AFTER_S` | 10 | Seconds for `--stalled` without a number |
 | `INTRUSION_AFTER_S` | 1.5 | Seconds for `--intrusion` without a number |
+| `DEBRIS_AFTER_S` | 30 | Seconds for `--debris` without a number |
 | `CONGESTION_VEHICLES` | 3 | This many vehicles standing still are a queue |
 | `STANDS_AFTER_S` | 3 | Seconds in one place until a vehicle counts as part of a queue |
 | `PAUSES_S` | 0, 2, 10 | Seconds before the first, second and third try to send an alert to `--alert-webhook` |
 | `TIMEOUT_S` | 5 | Seconds to wait for an answer |
 | `MAX_WAITING` | 100 | Alerts that can wait to be sent. More are dropped, and the log says so |
 | `LAST_CHANCE_S` | 10 | Seconds at the end for alerts that are still waiting |
+
+## Things on the road
+
+These are for `--debris`.
+
+- At least half of a thing has to be in the zone.
+- The alert comes a little later than after the seconds you chose, because the road is only compared
+  after every third frame that is used (`NEW_FRAMES`). If vehicles often hide the thing, it takes
+  longer.
+- Gaps of up to 4 pixels in a changed place are filled, and spots that don't contain a square of
+  `SMALLEST` pixels are left out.
+
+| Name | Value | What it does |
+|---|---|---|
+| `FRAMES` | 15 | Frames in a picture of the road. They are spread over twice the seconds you chose, and shrunk to a width of 640 pixels (`LOOK_WIDTH`) |
+| `NEW_FRAMES` | 3 | New frames until there is a new picture of the road |
+| `CHANGED` | 25 | How much red, green or blue has to change, from 0 to 255, before a place looks different |
+| `FAINTEST` | 50 | At least half of the thing has to differ from the road by this much |
+| `SMALLEST` | 5 | Its smallest width and height, in pixels of the shrunk frame |
+| `CLEARER` | 1.25 | Its outline has to be this many times as clear as before. When it is taken away, it is this many times less clear |
 
 ## Videos and cameras
 

@@ -54,9 +54,10 @@ logger = logging.getLogger(__name__)
 # Seconds between progress messages.
 PROGRESS_EVERY_S = 5.0
 
-# --stalled and --intrusion without a number mean this many seconds.
+# --stalled, --intrusion and --debris without a number mean this many seconds.
 STALLED_AFTER_S = 10.0
 INTRUSION_AFTER_S = 1.5
+DEBRIS_AFTER_S = 30.0
 
 # The strips of all lines go into one picture, and a .jpg can't be higher than 65,535 pixels.
 MAX_STRIP_ROWS = 300
@@ -125,6 +126,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="SECONDS",
         help="alert on people who are in a zone this long "
         f"(applies to every --zone; {INTRUSION_AFTER_S:g} without a number)",
+    )
+    group.add_argument(
+        "--debris",
+        type=float,
+        nargs="?",
+        const=DEBRIS_AFTER_S,
+        metavar="SECONDS",
+        help="alert on things that lie in a zone this long, such as a lost load "
+        f"(applies to every --zone; {DEBRIS_AFTER_S:g} without a number)",
     )
     group.add_argument(
         "--layout",
@@ -250,7 +260,7 @@ def check_options(args: argparse.Namespace, layout: Layout, output: str | None) 
         if getattr(args, option) and not any(alerts):
             raise ValueError(
                 f"--{option.replace('_', '-')} needs something to alert on: "
-                "--expect-direction, --dwell, --stalled or --intrusion"
+                "--expect-direction, --dwell, --stalled, --intrusion or --debris"
             )
 
 

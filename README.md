@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml/badge.svg)](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml)
 
-FlowCount counts traffic in a video file or from a webcam or IP camera. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, or when a driver goes the wrong way.
+FlowCount counts traffic in a video file or from a webcam or IP camera. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
 
 ![A highway with cars in white boxes. Two yellow lines count them as they cross.](assets/i580.webp)
 
@@ -121,7 +121,7 @@ flowcount --input sample --zone 26%,64%,39%,44%,45%,47%,33%,64% --stalled
 truck 13 has stood still in zone1 for 10 s
 ```
 
-`--stalled` reports vehicles that stand still. `--intrusion` reports people, and `--dwell 60` anything that stays for 60 seconds.
+`--stalled` reports vehicles that stand still. `--intrusion` reports people, `--dwell 60` anything that stays for 60 seconds, and `--debris` [things that lie on the road](docs/examples.md#find-things-that-lie-on-the-road).
 
 If three or more vehicles stand still, that is a queue, and it gets one alert. In [this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv) of the A42 in Oberhausen, drivers are waiting on the shoulder:
 
@@ -239,6 +239,7 @@ zones:
     points: [[350, 452], [505, 325], [566, 342], [414, 450]]
     stalled: 20         # report a vehicle that stands still for 20 seconds
     intrusion: 2        # report a person who is there for 2 seconds
+    debris: 30          # report a thing that lies there for 30 seconds
 ```
 
 Only your own computer can open the page. With `--host 0.0.0.0` others in your network can open it too, at `http://<address of your computer>:8000`. With `--read-only` nobody can change your lines there. There is no password, so don't put it on the internet like this.

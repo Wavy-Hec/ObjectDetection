@@ -25,7 +25,7 @@ class FrameContext:
 
 # Events that somebody should look at. When an alert is over, there is another event with
 # "_clear" at the end of its name. Only "wrong_way" has none.
-ALERTS = frozenset({"wrong_way", "dwell", "stalled", "intrusion", "congestion"})
+ALERTS = frozenset({"wrong_way", "dwell", "stalled", "intrusion", "congestion", "debris"})
 
 # These always come together with a zone_exit, so the log and the dashboard don't list them.
 ENDED_BY_EXIT = frozenset({"dwell_clear", "intrusion_clear"})
@@ -36,7 +36,7 @@ class Event:
     """Something that happened, such as a crossing."""
 
     kind: str  # "line_cross", "zone_enter", "zone_exit", one of ALERTS, or "dwell_clear" etc.
-    track_id: int
+    track_id: int  # for "debris", a number of its own
     class_label: str
     frame_index: int
     timestamp: float
@@ -61,6 +61,8 @@ class Event:
             "intrusion_clear": f"{vehicle} is no longer in {zone}, after {dwell}",
             "congestion": f"{vehicles} vehicles stand still in {zone}",
             "congestion_clear": f"the queue in {zone} is gone after {dwell}",
+            "debris": f"something has been lying in {zone} for {dwell}",
+            "debris_clear": f"what was lying in {zone} is gone after {dwell}",
         }.get(self.kind, f"{vehicle}: {self.kind}")
 
 

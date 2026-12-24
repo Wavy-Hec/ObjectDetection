@@ -7,6 +7,7 @@ same clips.
 - [Vehicles per hour](#vehicles-per-hour)
 - [Crossings over time, with pandas](#crossings-over-time-with-pandas)
 - [Send alerts to another program](#send-alerts-to-another-program)
+- [Find things that lie on the road](#find-things-that-lie-on-the-road)
 - [A camera that sways in the wind](#a-camera-that-sways-in-the-wind)
 - [Save video](#save-video)
 - [Count something else](#count-something-else)
@@ -105,10 +106,30 @@ is the one for the pickup on the shoulder:
 }
 ```
 
-`kind` is `wrong_way`, `dwell`, `stalled`, `intrusion` or `congestion`, and the end of an alert has
-`_clear` after it. For a camera, `timestamp` is in seconds since 1970. If the address needs a
-password, write it as `https://name:password@example.com/alerts`. FlowCount writes only the name of
-the server to its log, so passwords and tokens stay out of it.
+`kind` is `wrong_way`, `dwell`, `stalled`, `intrusion`, `congestion` or `debris`, and the end of an
+alert has `_clear` after it. For a camera, `timestamp` is in seconds since 1970. If the address
+needs a password, write it as `https://name:password@example.com/alerts`. FlowCount writes only the
+name of the server to its log, so passwords and tokens stay out of it.
+
+## Find things that lie on the road
+
+```bash
+flowcount --input rtsp://192.168.1.20/stream --live --no-display \
+    --zone 10%,40%,90%,40%,90%,100%,10%,100% --debris
+```
+
+`--debris` reports a box, a tire or a lost load after it has been lying in the zone for 30 seconds,
+and again when it is gone. YOLO isn't needed for that, because this compares what the road looks
+like with what it looked like a minute before.
+
+- Draw the zone around the road only. Trees and clouds look different all the time.
+- Nothing is reported in the first minute, because FlowCount first has to learn what the road looks
+  like. What lies there at the start belongs to the road.
+- It misses small things and gray things. In a video 1920 pixels wide, they should be at least 15
+  pixels wide and high.
+- With a shorter time, such as `--debris 10`, there are more false alerts.
+
+There were only a few recordings to [test it](benchmarks.md#things-on-the-road) with.
 
 ## A camera that sways in the wind
 

@@ -89,6 +89,7 @@ const REASONS = {
   stalled: "Vehicle standing still",
   intrusion: "Person inside",
   congestion: "Queue",
+  debris: "Something on the road",
 };
 
 // Like road signs in the US: green for lines, blue for zones, and red for a wrong-way
@@ -463,6 +464,7 @@ function settingsRow(kind, item, group, redraw) {
       field("Any stay", seconds("dwell")),
       field("Vehicle standing still", seconds("stalled")),
       field("Person inside", seconds("intrusion")),
+      field("Thing on the road", seconds("debris")),
     ),
   );
 }

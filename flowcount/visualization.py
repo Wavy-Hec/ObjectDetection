@@ -223,6 +223,13 @@ class Canvas:
         places = [(x, y - gap - height), (x, y + h + gap), (x + w - width, y - gap - height)]
         self.label(text, places, WHITE if alert else INK, color, size=17)
 
+    def things(self, boxes: Iterable[Sequence[float]]) -> None:
+        """Mark things that lie on the road, with some space around them so that they are seen."""
+        space = self._px(5)
+        for x1, y1, x2, y2 in boxes:
+            corners = (round(x1) - space, round(y1) - space), (round(x2) + space, round(y2) + space)
+            cv2.rectangle(self.frame, *corners, RED, self._px(2.5))
+
     def shapes(self, detections: Sequence[Detection], opacity: float = 0.35) -> None:
         """Tint the exact shape of every detection that has one (--segmentation)."""
         for det in detections:

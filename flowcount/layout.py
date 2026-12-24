@@ -13,6 +13,7 @@ Draw them in the dashboard, or write the file by hand::
         dwell: 60             # optional: alert on anything that stays this many seconds
         stalled: 10           # optional: on a vehicle that stands still this many seconds
         intrusion: 1.5        # optional: on a person who is inside this many seconds
+        debris: 30            # optional: on a thing that lies there this many seconds
 
 Points are in pixels from the top-left corner. If the video has another size than
 ``frame``, they are scaled to fit.
@@ -33,7 +34,7 @@ from .analytics.line_counter import LineCrossingCounter
 from .analytics.zones import Zone
 
 # What a zone can report, each after a number of seconds.
-ZONE_ALERTS = ("dwell", "stalled", "intrusion")
+ZONE_ALERTS = ("dwell", "stalled", "intrusion", "debris")
 
 # Characters in the name of a line or zone.
 MAX_NAME_LENGTH = 100
@@ -54,9 +55,10 @@ class LineSpec:
 class ZoneSpec:
     name: str
     points: tuple[Point, ...]
-    dwell: float | None = None  # seconds, as for the next two
+    dwell: float | None = None  # seconds, like the next three
     stalled: float | None = None
     intrusion: float | None = None
+    debris: float | None = None
 
 
 @dataclass
@@ -156,6 +158,7 @@ class Layout:
             zone.dwell_alert_s = zone_spec.dwell
             zone.stalled_alert_s = zone_spec.stalled
             zone.intrusion_alert_s = zone_spec.intrusion
+            zone.debris_alert_s = zone_spec.debris
             analyzers.append(zone)
         for spec in self.lines:
             line = old_lines.pop(spec.points, None) or LineCrossingCounter(*spec.points)

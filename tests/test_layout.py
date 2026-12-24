@@ -11,7 +11,7 @@ GOOD = {
     "lines": [{"name": "north", "points": [[640, 0], [640, 720]], "expect": "in"}],
     "zones": [{"name": "stop", "points": [[0, 0], [100, 0], [100, 100]], "dwell": 10}],
 }
-ALL_ALERTS = {"dwell": 60, "stalled": 10, "intrusion": 1.5}
+ALL_ALERTS = {"dwell": 60, "stalled": 10, "intrusion": 1.5, "debris": 30}
 
 
 def test_reads_lines_and_zones():

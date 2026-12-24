@@ -345,7 +345,14 @@ def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, command, mess
 
 @pytest.mark.parametrize(
     "flags",
-    ["--dwell 5", "--stalled", "--intrusion", "--expect-direction in", "--detect-every 0"],
+    [
+        "--dwell 5",
+        "--stalled",
+        "--intrusion",
+        "--debris",
+        "--expect-direction in",
+        "--detect-every 0",
+    ],
 )
 def test_flags_that_would_do_nothing(flags, capsys):
     with pytest.raises(SystemExit) as stop:

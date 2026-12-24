@@ -133,11 +133,12 @@ One stay has to count as one visit. Parked vehicles need some extra rules for th
 
 ## Alerts
 
-A zone can report three things, each after a number of seconds:
+A zone can report four things, each after a number of seconds:
 
 - `dwell`: anything that stays that long.
 - `stalled`: a vehicle that stands still that long.
 - `intrusion`: a person who is inside that long.
+- `debris`: a thing that lies there that long.
 
 When three or more vehicles stand still, that is a queue. It gets one `congestion` alert, and
 not one for each vehicle.
@@ -155,6 +156,25 @@ With `--alert-webhook`, alerts are sent to a web address as JSON (`analytics/web
 This happens on a thread of its own, so a slow server doesn't hold up the counting. If the
 server doesn't answer, FlowCount tries twice more, and then drops the alert. A redirect counts as
 a failure, because Python would follow it without the alert.
+
+### Things on the road
+
+YOLO only finds the types it has learned, and a lost tire isn't one of them. So `--debris` compares
+pictures instead (`analytics/debris.py`):
+
+1. A picture of the road is the median of 15 frames: at every pixel, half of the frames are darker
+   and half are brighter. What only drives past isn't in it. With `--debris 30`, the frames are
+   spread over a minute, so a thing is in it as soon as it has been there for more than half of that.
+2. Where YOLO finds a vehicle or a person, the road is taken to look as before. So a car that has
+   stopped isn't taken for a thing.
+3. Every 12 seconds there is a new picture, and it is compared with the one from a minute before. A
+   place has changed if it is at least 5 pixels wide and high and its color is clearly different.
+4. If the outline of the place is clearer now, something was put down. If it is less clear, something
+   was taken away, and the alert about it ends.
+
+The camera has to stand still for this, or you need `--stabilize`. A vehicle that has stopped and
+isn't found by YOLO is reported as a thing. And when something large that YOLO isn't looking for
+drives off after a long stop, such as a tram, the road behind it can be taken for something new.
 
 ## Which lines are used
 

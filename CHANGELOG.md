@@ -2,13 +2,13 @@
 
 ## 0.6.0 - 2026-12-24
 
-FlowCount can now also tell you when something is wrong: a vehicle that has stopped, a person on
-the road, or a queue.
+FlowCount can now also tell you when something is wrong: a vehicle that has stopped, a person or a
+thing on the road, or a queue.
 
 ### New
 
-- Zones report vehicles that stand still (`--stalled`) and people (`--intrusion`), next to long
-  stays (`--dwell`). A queue gets one alert.
+- Zones report vehicles that stand still (`--stalled`), people (`--intrusion`) and things that lie on
+  the road (`--debris`), next to long stays (`--dwell`). A queue gets one alert.
 - When an alert is over, there is an event for that, too, such as `stalled_clear`.
 - `--alert-webhook` sends alerts to a web address as JSON.
 - `--learn-layout` proposes a counting line for each direction, from where vehicles drive.
@@ -22,8 +22,8 @@ the road, or a queue.
 
 ### Changed
 
-- The dashboard and the boxes in the video look simpler, and the editor has fields for all
-  three alerts.
+- The dashboard and the boxes in the video look simpler, and the editor has a field for each
+  alert.
 - If YOLO fails on a frame of a video, the dashboard skips that frame and says at the end that the
   counts are incomplete. It used to wait there.
 - The README is shorter. The long examples, Docker and troubleshooting have pages of their own

@@ -273,6 +273,9 @@ def test_label_on_the_video(road):
         def zone(self, polygon, text, alert):
             self.text = text
 
+        def things(self, boxes):
+            pass
+
     canvas = FakeCanvas()
     road.draw(canvas)
     assert canvas.text == "road   0 inside"

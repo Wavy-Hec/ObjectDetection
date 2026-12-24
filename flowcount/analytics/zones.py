@@ -19,6 +19,7 @@ import numpy as np
 from ..boxes import SAME_PLACE, is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
+from .debris import RoadWatch
 from .stalls import StallWatch
 from .visits import Moment, Stopwatch, Visit
 
@@ -39,6 +40,7 @@ class Zone(Analyzer):
         dwell_alert_s: float | None = None,
         stalled_alert_s: float | None = None,
         intrusion_alert_s: float | None = None,
+        debris_alert_s: float | None = None,
         grace_frames: int = 30,
     ):
         """
@@ -48,6 +50,7 @@ class Zone(Analyzer):
             dwell_alert_s: Report anything that stays this many seconds.
             stalled_alert_s: Report a vehicle that stands still for this many seconds.
             intrusion_alert_s: Report a person who is inside for this many seconds.
+            debris_alert_s: Report a thing that lies there for this many seconds.
             grace_frames: Keep a visit open at least this long while the vehicle
                 can't be seen. One that was standing may be hidden for longer.
         """
@@ -58,12 +61,14 @@ class Zone(Analyzer):
         self.dwell_alert_s = dwell_alert_s
         self.stalled_alert_s = stalled_alert_s
         self.intrusion_alert_s = intrusion_alert_s
+        self.debris_alert_s = debris_alert_s
         self.grace_frames = grace_frames
         self.visits = 0
         self.longest_visit_s = 0.0
         self._outline = np.array(polygon, dtype=np.float32).reshape(-1, 1, 2)
         self._open: list[Visit] = []
         self._stalls = StallWatch()
+        self._road = RoadWatch(polygon)
         self._stopwatch = Stopwatch()
         self._first_boxes: dict[int, list[float]] = {}  # track id -> its box when it appeared
 
@@ -83,7 +88,11 @@ class Zone(Analyzer):
         reported = {alert for visit in self._open for alert in visit.alerts}
         if "intrusion" in reported:
             return "intrusion"
-        return self._stalls.alert or ("dwell" if "dwell" in reported else None)
+        if self._stalls.alert:
+            return self._stalls.alert
+        if self._road.things:
+            return "debris"
+        return "dwell" if "dwell" in reported else None
 
     def update(self, ctx: FrameContext) -> list[Event]:
         now = self._stopwatch.read(ctx)
@@ -96,6 +105,10 @@ class Zone(Analyzer):
             events += self._stalls.end_all()
         else:
             events += self._stalls.update(self.name, self.stalled_alert_s, self._open, now)
+        if self.debris_alert_s is None:
+            events += self._road.end_all(now)
+        else:
+            events += self._road.update(self.name, self.debris_alert_s, ctx, now)
         return events + self._close_lost(now)
 
     def _follow(self, track, ctx: FrameContext, now: Moment) -> list[Event]:
@@ -207,6 +220,8 @@ class Zone(Analyzer):
     def remove(self) -> list[Event]:
         """Close all visits and end the alerts, because nobody watches this zone any more."""
         ended = self._stalls.end_all()
+        if self._stopwatch.last:
+            ended += self._road.end_all(self._stopwatch.last)
         return ended + [event for visit in list(self._open) for event in self._leave(visit)]
 
     def _event(self, kind: str, visit: Visit) -> Event:
@@ -231,3 +246,4 @@ class Zone(Analyzer):
         if self.alert not in (None, "dwell"):
             text += f"   {self.alert}"
         canvas.zone(self.polygon, text, alert=self.alert is not None)
+        canvas.things([thing.box for thing in self._road.things])

@@ -28,15 +28,15 @@ class Stopwatch:
     """Tells how much time has really passed."""
 
     def __init__(self) -> None:
-        self._last: Moment | None = None
+        self.last: Moment | None = None
 
     def read(self, ctx: FrameContext) -> Moment:
         seconds = 0.0
-        if self._last is not None:
-            passed = ctx.timestamp - self._last.timestamp
-            seconds = self._last.seconds + (passed if 0 < passed < CLOCK_WAS_SET_S else 0.0)
-        self._last = Moment(ctx.frame_index, ctx.timestamp, seconds)
-        return self._last
+        if self.last is not None:
+            passed = ctx.timestamp - self.last.timestamp
+            seconds = self.last.seconds + (passed if 0 < passed < CLOCK_WAS_SET_S else 0.0)
+        self.last = Moment(ctx.frame_index, ctx.timestamp, seconds)
+        return self.last
 
 
 @dataclass(eq=False)

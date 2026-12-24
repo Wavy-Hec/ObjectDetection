@@ -121,6 +121,25 @@ with the video:
 This only shows that there were no false alarms. Vehicles that should have been reported and
 weren't are not in it.
 
+### Things on the road
+
+There were only a few recordings to test `--debris` with, and the numbers in `analytics/debris.py`
+were chosen on the same ones. So expect it to be a bit worse on your road.
+
+| Recording | Seconds | Found | False alerts |
+|---|---|---|---|
+| I-580, both recordings (27 minutes), with a zone around the road | 10 and 30 | there was nothing | 0 |
+| The same, with a zone over the whole picture with its trees and sky | 30 | | 0 |
+| | 10 | | 4 |
+| Pictures of real bags and boxes, 18 to 48 pixels wide, pasted on the I-580 | 30 | 20 of 24, after 32 to 80 s | 0 |
+| `tramstop` and `abandonedBox` from CDnet 2014, where somebody puts down a red box | 10 | 2 of 2 | 1 |
+| Five clips of [bags that are left behind](https://huggingface.co/datasets/UniDataPro/abandoned-object-detection-video) | 10 | 2 of 5 | 1 |
+| `parking`, `streetLight` and `winterDriveway` from CDnet 2014 | 10 | there was nothing | 1 |
+
+In the three clips with a bag that it missed, the bag is alone for 11 seconds or less. Three of the
+four pasted things that it missed were gray. The false alerts were a crosswalk that came into view
+when a tram drove off, a second one for a part of a bag, and a waiting car that YOLO didn't see.
+
 ### A camera that moves
 
 For this, a smaller picture was cut out of a minute of the I-580 recording, once standing still and
@@ -157,7 +176,10 @@ python scripts/bench.py
 | Drawing, at 1280x720 | 1.14 ms | 1.74 ms |
 | Drawing, at 1920x1080 | 2.15 ms | 2.80 ms |
 
-`--stabilize` takes another 12 ms per frame at 1280x720, and 14 ms at 1920x1080.
+`--stabilize` takes another 12 ms per frame at 1280x720, and 14 ms at 1920x1080. `--debris` takes
+almost nothing, except when it makes a new picture of the road. That is every 12 seconds with
+`--debris 30`, and takes 50 ms for a zone as large as a quarter of the picture, or 180 ms for all
+of it.
 
 Drawing takes the longest of these, so FlowCount only draws when somebody will see it: in the
 window, in the dashboard, or in a saved video or clip.
