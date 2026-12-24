@@ -22,6 +22,10 @@ The middle of each box has to cross the line. Look for the yellow line in the pi
 - If you use your own model and it knows types that look alike, such as car and van, add them to
   `lookalikes` in `config.yaml`.
 
+## The lines are no longer on the road
+
+The camera has moved. Use `--stabilize`, or draw the lines again.
+
 ## It is slow
 
 Check that it says `on cuda` when it starts. If it says `on cpu` and you have an NVIDIA card,

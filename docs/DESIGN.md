@@ -53,7 +53,7 @@ What the tracker can't do:
 
 - It goes by position only, not by looks. A vehicle that was hidden for more than 30 frames
   comes back with a new number.
-- The camera has to stand still.
+- The camera has to stand still, unless you use [`--stabilize`](#a-camera-that-moves).
 - Vehicles can be too fast for it. After the first detection their speed isn't known yet, and
   the box still has to overlap the next one. At 25 frames a second this is no problem for
   cars, even filmed from the side. With `--detect-every 3`, fast motorcycles start to get
@@ -174,6 +174,28 @@ before it has been detected three times.
 newest frame, so a slow computer skips frames instead of falling behind. It also times YOLO at
 the start, and then runs it on every frame, every second or every third, whatever the computer
 can keep up with.
+
+## A camera that moves
+
+A camera on a pole sways in the wind, and somebody may knock it. Then lines and zones are no longer
+on the road. With `--stabilize`, `stabilizer.py` moves every picture back to where it was at the
+beginning, before anything else sees it. So the rest of the program needs no changes for it:
+
+1. It remembers the first picture and picks up to 8 points in each of its 40 parts, mostly corners
+   of road markings, signs and buildings.
+2. It looks for these points in every new picture (Lucas-Kanade optical flow), and then follows them
+   back. A point that doesn't come back to where it began was mixed up with another one, and is left
+   out.
+3. From the others it works out how the camera has turned: a homography, found with RANSAC. Points on
+   vehicles and trees don't move like the rest, so RANSAC drops them.
+4. The points that agree have to be in at least 10 of the 40 parts. If they aren't, the answer is
+   probably wrong, and the picture is moved like the one before.
+
+Every picture is compared with the first one and not with the one before, because small errors
+would add up. A new picture is remembered only after a knock, or when the light has changed so much
+that the old one is hardly found any more.
+
+It can't help when the camera was moved while FlowCount wasn't running, or when it zooms.
 
 ## Time
 

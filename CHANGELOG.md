@@ -12,6 +12,7 @@ branch. It was tested on real footage, and rewritten where that was needed.
 - When an alert is over, there is an event for that, too, such as `stalled_clear`.
 - `--alert-webhook` sends alerts to a web address as JSON.
 - `--learn-layout` proposes a counting line for each direction, from where vehicles drive.
+- `--stabilize` keeps the picture still when the camera sways in the wind or gets knocked.
 - Models that YOLO has exported work: OpenVINO, ONNX and TensorRT. With OpenVINO, YOLO11n needs
   less than half the time on an Intel processor. TensorRT hasn't been tested.
 - Notes and a Dockerfile for the NVIDIA Jetson. Nobody has tried them on one yet.

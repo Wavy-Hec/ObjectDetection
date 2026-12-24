@@ -180,7 +180,7 @@ flowcount --input rtsp://user:password@192.168.1.20/stream --live \
     --no-display --export-db runs/camera.db
 ```
 
-`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind. If the camera drops out, FlowCount waits until it is back.
+`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind. If the camera drops out, FlowCount waits until it is back. If it sways in the wind, add `--stabilize`.
 
 ### See where vehicles spend their time
 

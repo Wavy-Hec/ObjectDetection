@@ -92,6 +92,22 @@ with the video:
 This only shows that there were no false alarms. Vehicles that should have been reported and
 weren't are not in it.
 
+### A camera that moves
+
+For this, a smaller picture was cut out of a minute of the I-580 recording, once standing still and
+once as a camera on a pole would film it: swaying by up to 22 pixels, and knocked aside by 8% of
+the width after 30 seconds. YOLO11n ran on every 2nd frame.
+
+| | East | West | Visits of the parked pickup |
+|---|---|---|---|
+| The camera stands still | 41 | 38 | 1 |
+| It sways and is knocked | 37 | 40, and 1 the wrong way | 5 |
+| The same with `--stabilize` | 41 | 37 | 1 |
+
+The movement is known here, so the correction can be checked. It was off by 0.4 pixels on average
+before the knock and by 0.6 after it. In another minute, in which the light changed, it was 0.5 and
+3.1 pixels.
+
 ## Speed
 
 `scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
@@ -112,7 +128,9 @@ python scripts/bench.py
 | Drawing, at 1280x720 | 1.14 ms | 1.74 ms |
 | Drawing, at 1920x1080 | 2.15 ms | 2.80 ms |
 
-Drawing takes the longest, so FlowCount only draws when somebody will see it: in the
+`--stabilize` takes another 12 ms per frame at 1280x720, and 14 ms at 1920x1080.
+
+Drawing takes the longest of these, so FlowCount only draws when somebody will see it: in the
 window, in the dashboard, or in a saved video or clip.
 
 ### With YOLO
