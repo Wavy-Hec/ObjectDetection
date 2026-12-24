@@ -18,8 +18,8 @@ treated the same, and so are small and large videos.
 - If you ask an official YOLO model for something it doesn't know, YOLO-World is used
   instead. A model is official if its file is called like one, for example `yolo11n.pt`, or like
   an export of one, for example `yolo11n.onnx` or `yolo11n_openvino_model`.
-- If a name is at least 85% the same as one the model knows, such as "cars", you get an
-  error instead.
+- If a name is almost the same as one the model knows, such as "cars", you get an error instead
+  (`SIMILAR_NAME`).
 - YOLO-World reads names as text. Some short names are sent as a longer description, such as
   "pen for writing" for `pen` (`WORLD_CLASS_PROMPTS` in `detector.py`). It often finds one
   object under several names, so if boxes overlap by more than half, only the one with the
@@ -32,6 +32,7 @@ treated the same, and so are small and large videos.
 | Name | Value | What it does |
 |---|---|---|
 | `DEFAULT_WORLD_CONFIDENCE` | 0.35 | The lowest confidence used with YOLO-World |
+| `SIMILAR_NAME` | 0.85 | If a name is at least this similar to one the model knows, it is taken for a typo. 1 is the same name |
 
 ## Following vehicles
 
@@ -54,6 +55,7 @@ treated the same, and so are small and large videos.
 | `SPEED_CHANGE` | 0.02 | How much a speed usually changes in one frame |
 | `UNKNOWN_SPEED` | 0.5 | How fast something may be that was detected only once |
 | `MAX_LIVE_DETECT_EVERY` | 3 | With `--live`, YOLO runs at least on every third frame |
+| `TIMED_RUNS` | 3 | Runs of YOLO that are timed for this. The first run is slower and isn't timed |
 
 ## Lines
 
@@ -138,16 +140,16 @@ These are for `--learn-layout`.
 - An `http` address with a known length is treated as a video, any other as a camera.
 - If a video or a camera doesn't say its frame rate, or says 1000 or more, 30 is assumed (for
   a webcam, `webcam_fps`). If a video has no times, they are worked out from the frame rate.
-- A video that ends before 90% of its length gets a warning.
-- After a round of attempts to open a lost camera, the command line waits a second before the
-  next round, and the dashboard starts it at once. With `--live`, the wait grows from 0.5 to
-  10 seconds.
+- When a camera is lost, the dashboard starts the next round of attempts at once. With `--live`,
+  the wait between attempts grows from 0.5 to 10 seconds.
 
 | Name | Value | What it does |
 |---|---|---|
 | `TIMEOUT_MS` | 5000 | Milliseconds to wait for a network camera. With an `http` address, FlowCount first checks whether it is a video file. That can take up to 30 seconds |
 | `ATTEMPTS` | 3 | How often a lost camera is opened again before the program reports it. It keeps trying after that |
 | `FIRST_WAIT_S` | 0.5 | Seconds before the first of these attempts. The wait doubles each time |
+| `LOST_CAMERA_WAIT_S` | 1 | Seconds the command line waits after a round of attempts |
+| `ENDED_EARLY` | 0.9 | A video that ends before this share of its length gets a warning |
 
 ## Pictures
 
@@ -159,7 +161,6 @@ These are for `--learn-layout`.
 - The heatmap shows the square root of the time. A place with half the heat of the hottest one
   was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3% of the
   width of the picture.
-- A strip shows at most 300 rows for all lines together.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -173,6 +174,7 @@ These are for `--learn-layout`.
 | `MARGIN` | 30 | Height of the space for the ticks above it |
 | `STRETCH` | 4 | Pixels per frame, from left to right |
 | `MAX_ROWS` | 60 | Rows until a strip is full: 15 minutes at 30 frames a second |
+| `MAX_STRIP_ROWS` | 300 | Rows of all lines together, because they go into one picture |
 
 ## Saved files
 

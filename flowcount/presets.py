@@ -1,7 +1,7 @@
-"""Ready-made sets of classes for ``--preset``.
+"""Lists of classes for ``--preset``.
 
-Names outside COCO's 80 classes (most tools, for example) make FlowCount switch
-from YOLO11 to the slower YOLO-World, which can look for anything you name.
+YOLO11 knows all names in ``traffic``. The other lists have names it doesn't know, such as
+"wrench", so FlowCount uses YOLO-World for them.
 """
 
 _LISTS = {

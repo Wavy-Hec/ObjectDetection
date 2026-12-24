@@ -1,6 +1,6 @@
 """Reads config.yaml. Every setting has a default, so the file is optional.
 
-A mistake is an error that names the setting. Otherwise nobody would notice a typo.
+An unknown name or a wrong value raises a ValueError that names the setting.
 """
 
 from __future__ import annotations
@@ -18,15 +18,17 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("config.yaml")
 
-Share = float  # a number from 0 to 1
-PictureSize = int  # YOLO works on blocks of 32 pixels
+# Two names for plain numbers. The type written next to each setting below decides which
+# values are allowed: AppConfig.set() looks it up in ALLOWED, further down in this file.
+Share = float  # from 0 to 1
+ImageSize = int  # YOLO works on blocks of 32 pixels
 
 
 @dataclass
 class DetectorConfig:
     model_name: str = "yolo11n.pt"
     confidence_threshold: Share = 0.20
-    image_size: PictureSize = 640
+    image_size: ImageSize = 640
     device: str = "auto"
     use_half: bool = True
     min_box_size: int = 20
@@ -72,40 +74,45 @@ class AppConfig:
 
     @classmethod
     def from_dict(cls, data: Any) -> AppConfig:
-        """Defaults, with the given settings on top. Raises ValueError for any mistake."""
+        """The defaults, with the given settings on top. Raises ValueError for any mistake."""
         config = cls()
+        data = data or {}
         sections = [f.name for f in fields(cls)]
-        if not isinstance(data or {}, dict):
+        if not isinstance(data, dict):
             raise ValueError(f"expected the sections {', '.join(sections)}, got {data!r}")
-        for section, settings in (data or {}).items():
+        for section, settings in data.items():
             if section not in sections:
                 raise ValueError(f"no section {section!r}; there are {', '.join(sections)}")
-            if not isinstance(settings or {}, dict):
+            settings = settings or {}
+            if not isinstance(settings, dict):
                 raise ValueError(f"{section} should contain settings, got {settings!r}")
-            for name, value in (settings or {}).items():
+            for name, value in settings.items():
                 config.set(section, name, value)
         return config
 
     def set(self, section: str, name: str, value: Any) -> None:
-        """Change one setting. Raises ValueError if there is no such setting, or no such value."""
+        """Change one setting. Raises ValueError if the name or the value is wrong."""
         target = getattr(self, section)
-        kinds = {f.name: str(f.type) for f in fields(target)}
-        if name not in kinds:
-            raise ValueError(f"{section} has no setting {name!r}; it has {', '.join(kinds)}")
-        may_be_empty = kinds[name].endswith(" | None")
-        fits, description = KINDS[kinds[name].removesuffix(" | None")]
-        if not (fits(value) or (value is None and may_be_empty)):
+        # The types as they are written above, for example "Share" or "float | None".
+        # The __future__ import keeps them as text.
+        types = {f.name: str(f.type) for f in fields(target)}
+        if name not in types:
+            raise ValueError(f"{section} has no setting {name!r}; it has {', '.join(types)}")
+        may_be_none = types[name].endswith(" | None")
+        is_allowed, description = ALLOWED[types[name].removesuffix(" | None")]
+        if not (is_allowed(value) or (value is None and may_be_none)):
             raise ValueError(f"{section}.{name} should be {description}, got {value!r}")
         setattr(target, name, value)
 
 
-# What may be written for each kind of setting, and how to describe it.
-KINDS = {
+# type of a setting -> a check of the value, and how an error message describes it.
+# isinstance(True, int) is true in Python, so the numbers are checked with type().
+ALLOWED = {
     "bool": (lambda v: isinstance(v, bool), "true or false"),
     "int": (lambda v: type(v) is int and v >= 0, "a whole number, 0 or more"),
     "float": (lambda v: type(v) in (int, float) and v >= 0, "a number, 0 or more"),
     "Share": (lambda v: type(v) in (int, float) and 0 <= v <= 1, "a number from 0 to 1"),
-    "PictureSize": (lambda v: type(v) is int and v >= 32, "a whole number, 32 or more"),
+    "ImageSize": (lambda v: type(v) is int and v >= 32, "a whole number, 32 or more"),
     "str": (lambda v: isinstance(v, str), "text"),
     "list[str]": (
         lambda v: isinstance(v, list) and all(isinstance(item, str) for item in v),
@@ -117,8 +124,8 @@ KINDS = {
 def load_config(path: str | Path | None = None) -> AppConfig:
     """Read a config file.
 
-    Without a path it uses ./config.yaml if there is one, else the defaults.
-    A path that was asked for must exist.
+    Without a path, this reads config.yaml in the current folder, or returns the defaults
+    if there is none.
     """
     if path is None and not DEFAULT_CONFIG_PATH.exists():
         return AppConfig()

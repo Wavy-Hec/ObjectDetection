@@ -1,4 +1,4 @@
-"""Measures how long each part takes.
+"""Measures how long each part of FlowCount takes.
 
     python scripts/bench.py                                      # everything but YOLO
     python scripts/bench.py --input sample --model yolo11n.pt yolo11s.pt
@@ -34,7 +34,7 @@ from flowcount.visualization import Canvas
 
 
 def milliseconds(work: Callable, inputs: list) -> float:
-    """Typical (median) time of ``work`` over the inputs, ignoring the first few."""
+    """Median time of ``work`` over the inputs, without the first tenth."""
     times = []
     for item in inputs:
         start = time.perf_counter()
@@ -44,7 +44,7 @@ def milliseconds(work: Callable, inputs: list) -> float:
 
 
 def made_up_traffic(vehicles: int, frames: int, width: int, height: int) -> list[list[Detection]]:
-    """Boxes that move at a steady speed and shake by a pixel, like those of a real detector."""
+    """Boxes that move at a steady speed and jitter by a pixel, like those of a real detector."""
     rng = np.random.default_rng(0)
     size = np.array([width, height]) / 14
     place = rng.uniform([0, 0], [width, height], (vehicles, 2))
@@ -93,15 +93,29 @@ def table_without_yolo() -> str:
     return "\n".join(lines + [f"| {part} | {a:.2f} ms | {b:.2f} ms |" for part, a, b in rows])
 
 
+def frames_per_second(detector: ObjectDetector, pictures: list, detect_every: int) -> float:
+    """Speed of the whole pipeline: YOLO, tracking, counting and drawing."""
+    height, width = pictures[0].shape[:2]
+    line = LineCrossingCounter((0, height / 2), (width, height / 2))
+    analytics = AnalyticsManager([line])
+    pipeline = Pipeline(detector, Tracker(), analytics_manager=analytics, detect_every=detect_every)
+    start = time.perf_counter()
+    for picture in pictures:
+        pipeline.process_frame(picture)
+    return len(pictures) / (time.perf_counter() - start)
+
+
 def table_with_yolo(models: list[str], video: str, sizes: list[int], frames: int) -> str:
     capture, pictures = cv2.VideoCapture(video), []
-    while len(pictures) < frames and (read := capture.read())[0]:
-        pictures.append(read[1])
+    for _ in range(frames):
+        ok, picture = capture.read()
+        if not ok:
+            break
+        pictures.append(picture)
     if not pictures:
         raise SystemExit(f"cannot read {video}")
-    height, width = pictures[0].shape[:2]
     lines = [
-        "| Model | Picture size | YOLO alone | Every frame | Every 2nd | Every 3rd |",
+        "| Model | Image size | YOLO alone | Every frame | Every 2nd | Every 3rd |",
         "|---|---|---|---|---|---|",
     ]
     for model in models:
@@ -112,17 +126,7 @@ def table_with_yolo(models: list[str], video: str, sizes: list[int], frames: int
             row = f"| {os.path.basename(model)} | {size} "
             row += f"| {milliseconds(detector.detect, pictures):.0f} ms "
             for every in (1, 2, 3):
-                line = LineCrossingCounter((0, height / 2), (width, height / 2))
-                pipeline = Pipeline(
-                    detector,
-                    Tracker(),
-                    analytics_manager=AnalyticsManager([line]),
-                    detect_every=every,
-                )
-                start = time.perf_counter()
-                for picture in pictures:
-                    pipeline.process_frame(picture)
-                row += f"| {len(pictures) / (time.perf_counter() - start):.0f} fps "
+                row += f"| {frames_per_second(detector, pictures, every):.0f} fps "
             lines.append(row + "|")
     return "\n".join(lines)
 

@@ -1,7 +1,7 @@
 """FlowCount: count traffic in a video, webcam or IP camera.
 
-The same pieces the command line and the dashboard are made of, for use in your
-own code. See "Use it from Python" in the README.
+These are the parts the command line and the dashboard are made of. docs/examples.md
+shows how to use them in your own code.
 """
 
 from .analytics import (

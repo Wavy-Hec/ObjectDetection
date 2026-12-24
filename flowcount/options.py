@@ -1,6 +1,6 @@
-"""Settings shared by the command line and the dashboard, so both count the same way.
+"""Options shared by the command line and the dashboard.
 
-Every setting comes from config.yaml unless its flag is given.
+An option that isn't given has its value from config.yaml.
 """
 
 from __future__ import annotations
@@ -14,9 +14,10 @@ import re
 import time
 from pathlib import Path
 
-from . import sample
+from . import __version__, sample
 from .analytics import AlertWebhook, CSVExporter, SQLiteExporter
-from .config import AppConfig, load_config
+from .analytics.base import how_long
+from .config import DEFAULT_CONFIG_PATH, AppConfig, load_config
 from .detector import COCO_CLASSES, ObjectDetector, is_official
 from .layout import Layout
 from .presets import PRESETS
@@ -25,11 +26,18 @@ from .video_source import LatestFrameGrabber, VideoSource, create_video_source
 
 logger = logging.getLogger(__name__)
 
-# With --live, run YOLO at least on every 3rd frame: fast vehicles move too far in
-# between, and some are lost.
+# With --live, run YOLO at least on every 3rd frame. With longer gaps, fast vehicles move so
+# far in between that some are lost.
 MAX_LIVE_DETECT_EVERY = 3
+TIMED_RUNS = 3  # runs of YOLO that are timed for --live
 
-# flag -> where its value lives in config.yaml
+# A class name this similar to one the model knows is taken for a typo (1 is the same name).
+SIMILAR_NAME = 0.85
+
+# A video that ends before this share of its length may be damaged.
+ENDED_EARLY = 0.9
+
+# option -> its section and name in config.yaml
 OVERRIDES = {
     "model": ("detector", "model_name"),
     "confidence": ("detector", "confidence_threshold"),
@@ -48,39 +56,90 @@ def at_least_one(text: str) -> int:
 
 
 def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
-    """The flags that both ``flowcount`` and ``flowcount-web`` understand."""
+    """Add the options that both ``flowcount`` and ``flowcount-web`` have."""
+    defaults = AppConfig()
+    detector, tracker = defaults.detector, defaults.tracker
+
     group = parser.add_argument_group("what to look for")
-    group.add_argument("--model", "-m", help="YOLO weights, e.g. yolo11n.pt (fast) to yolo11x.pt")
-    group.add_argument("--confidence", type=float, help="ignore boxes YOLO is less sure of (0-1)")
-    group.add_argument("--imgsz", type=int, help="picture size YOLO sees; bigger finds more")
-    group.add_argument("--device", help="auto, cpu, cuda or cuda:1")
+    group.add_argument(
+        "--model",
+        "-m",
+        metavar="FILE",
+        help="YOLO model, from yolo11n.pt (fastest) to yolo11x.pt (most accurate), or one you "
+        f"trained (default: {detector.model_name})",
+    )
+    group.add_argument(
+        "--confidence",
+        type=float,
+        metavar="N",
+        help="lowest confidence of a detection, from 0 to 1 "
+        f"(default: {detector.confidence_threshold})",
+    )
+    group.add_argument(
+        "--imgsz",
+        type=int,
+        metavar="PIXELS",
+        help="image size for YOLO; larger finds smaller vehicles but is slower "
+        f"(default: {detector.image_size})",
+    )
+    group.add_argument(
+        "--device", metavar="NAME", help=f"auto, cpu, cuda or cuda:1 (default: {detector.device})"
+    )
     group.add_argument(
         "--preset",
         choices=[*PRESETS, "none"],
-        help="a ready-made set of classes. All but traffic use YOLO-World, a much larger model. "
-        "none looks for everything the model knows",
+        help="a list of classes (default: traffic). office, tools, lab and general use "
+        "YOLO-World, a much larger model. none looks for everything the model knows",
     )
     group.add_argument(
-        "--classes", nargs="+", metavar="CLASS", help="exactly these classes; wins over --preset"
+        "--classes",
+        nargs="+",
+        metavar="CLASS",
+        help="classes to look for, for example: car bus (overrides --preset)",
     )
 
     group = parser.add_argument_group("speed")
     group.add_argument(
         "--live",
         action="store_true",
-        help="for cameras: always work on the newest frame, and run YOLO as often as this "
-        f"computer can manage (at least every {MAX_LIVE_DETECT_EVERY}rd frame)",
+        help="for cameras: always use the newest frame, and run YOLO as often as this computer "
+        f"can, but at least once every {MAX_LIVE_DETECT_EVERY} frames",
     )
     group.add_argument(
-        "--detect-every", type=at_least_one, metavar="N", help="run YOLO on every Nth frame only"
+        "--detect-every",
+        type=at_least_one,
+        metavar="N",
+        help="run YOLO only on every Nth frame (default: every frame)",
     )
 
     group = parser.add_argument_group("tracking")
-    group.add_argument("--max-age", type=int, help="frames to remember a vehicle nobody sees")
-    group.add_argument("--min-hits", type=int, help="detections before a vehicle is counted")
-    group.add_argument("--iou-threshold", type=float, help="overlap needed to match a box")
+    group.add_argument(
+        "--max-age",
+        type=int,
+        metavar="FRAMES",
+        help="frames until a vehicle that is no longer detected is forgotten "
+        f"(default: {tracker.max_age})",
+    )
+    group.add_argument(
+        "--min-hits",
+        type=int,
+        metavar="N",
+        help=f"detections before a vehicle is counted (default: {tracker.min_hits})",
+    )
+    group.add_argument(
+        "--iou-threshold",
+        type=float,
+        metavar="N",
+        help="overlap (IOU) a detection needs with the predicted box of a vehicle, from 0 to 1 "
+        f"(default: {tracker.iou_threshold})",
+    )
 
-    parser.add_argument("--config", help="settings file (default: ./config.yaml)")
+    parser.add_argument(
+        "--config",
+        metavar="FILE",
+        help=f"settings file (default: {DEFAULT_CONFIG_PATH} in the current folder)",
+    )
+    parser.add_argument("--version", action="version", version=f"FlowCount {__version__}")
 
 
 def add_webhook_argument(group) -> None:
@@ -92,10 +151,10 @@ def add_webhook_argument(group) -> None:
 
 
 def resolve_config(args: argparse.Namespace) -> AppConfig:
-    """config.yaml with every flag that was given applied on top."""
+    """The settings from config.yaml, replaced by the options that were given."""
     config = load_config(args.config)
-    for flag, (section, setting) in OVERRIDES.items():
-        value = getattr(args, flag)
+    for option, (section, setting) in OVERRIDES.items():
+        value = getattr(args, option)
         if value is not None:
             config.set(section, setting, value)
     return config
@@ -120,7 +179,7 @@ def open_source(args: argparse.Namespace, config: AppConfig) -> VideoSource:
     if args.live and source.is_live:
         return LatestFrameGrabber(source)
     if args.live:
-        logger.warning("--live is for cameras; it changes nothing for a video file")
+        logger.warning("--live is for cameras. It does nothing for a video file")
     return source
 
 
@@ -131,9 +190,9 @@ def layout_file(source: VideoSource) -> Path:
 
 
 def usual_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
-    """What to count if no line or zone is given: what was drawn for this video before.
+    """What to count if no line or zone is given.
 
-    Without that, whatever crosses the middle of the picture.
+    That is the layout that was drawn for this video, or else a line across the middle.
     """
     file = layout_file(source)
     if file.exists():
@@ -161,17 +220,18 @@ def resolve_classes(args: argparse.Namespace, config: AppConfig) -> set[str] | N
 
 
 def read_classes(words: list[str], model_name: str) -> set[str]:
-    """Accept "Car, truck" as well as "car truck", and catch near misses like "cars".
+    """Read "Car, truck" or "car truck". A name with a typo, such as "cars", is an error.
 
-    If an official model doesn't know a name, YOLO-World is used instead, which is
-    much larger. A typo should not cause that.
+    Without this check, a typo would download YOLO-World, a much larger model that is used
+    when an official model doesn't know a name.
     """
     names = {name.strip().lower() for word in words for name in word.split(",")} - {""}
     if is_official(model_name):
         for name in sorted(names - COCO_CLASSES):
-            for meant in difflib.get_close_matches(name, COCO_CLASSES, n=1, cutoff=0.85):
+            similar = difflib.get_close_matches(name, COCO_CLASSES, n=1, cutoff=SIMILAR_NAME)
+            if similar:
                 raise ValueError(
-                    f"unknown class {name!r}, did you mean {meant!r}? "
+                    f"unknown class {name!r}, did you mean {similar[0]!r}? "
                     f"(To really look for {name!r}, add --model yolov8x-worldv2.pt)"
                 )
     return names
@@ -208,9 +268,9 @@ def build_tracker(config: AppConfig) -> Tracker:
 
 
 def open_exporters(args: argparse.Namespace, source: VideoSource) -> list:
-    """What --export-db, --export-csv and --alert-webhook ask for."""
+    """The exporters for --export-db, --export-csv and --alert-webhook."""
     exporters: list = []
-    if args.export_db:  # first, because this fails if the file is no database
+    if args.export_db:  # before the CSV files are emptied, because this can fail
         exporters.append(SQLiteExporter(args.export_db, source=source.name))
     if args.export_csv:
         exporters.append(CSVExporter(args.export_csv))
@@ -219,13 +279,26 @@ def open_exporters(args: argparse.Namespace, source: VideoSource) -> list:
     return exporters
 
 
-def pick_detect_every(detector, frame, fps: float, tries: int = 3) -> int:
-    """How many frames to move on between detections to keep up with a live camera."""
-    detector.detect(frame)  # the first call also loads the model, so don't time it
+def ended_early(source: VideoSource) -> str | None:
+    """A message if a video stopped well before the end that its file gives, or None.
+
+    This compares seconds. Videos from phones and screen recorders can have fewer frames than
+    their length and frame rate suggest.
+    """
+    length = source.total_frames / source.fps
+    if source.timestamp + 1 / source.fps >= ENDED_EARLY * length:
+        return None
+    ended, whole = how_long(source.timestamp), how_long(length)
+    return f"{source.name} ended after {ended} of {whole}; it may be damaged"
+
+
+def pick_detect_every(detector, frame, fps: float) -> int:
+    """Return N so that YOLO keeps up with a live camera if it runs on every Nth frame."""
+    detector.detect(frame)  # the first run is slower, so don't time it
     start = time.perf_counter()
-    for _ in range(tries):
+    for _ in range(TIMED_RUNS):
         detector.detect(frame)
-    seconds = (time.perf_counter() - start) / tries
+    seconds = (time.perf_counter() - start) / TIMED_RUNS
     every = min(MAX_LIVE_DETECT_EVERY, max(1, math.ceil(seconds * fps)))
     logger.info(
         "YOLO takes %.0f ms and a frame arrives every %.0f ms: running it on %s",
