@@ -32,11 +32,11 @@ class AnalyticsManager:
     def update(self, ctx: FrameContext) -> list[Event]:
         """Count this frame, export it, and return what happened in it."""
         events = [event for analyzer in self.analyzers for event in analyzer.update(ctx)]
+        self._log(events)
         for exporter in self.exporters:
             exporter.write_tracks(ctx)
             if events:
                 exporter.write_events(events)
-        self._log(events)
         return events
 
     @staticmethod
@@ -58,9 +58,9 @@ class AnalyticsManager:
         gone = [analyzer for analyzer in self.analyzers if analyzer not in analyzers]
         self.analyzers = list(analyzers)
         events = [event for analyzer in gone for event in analyzer.finish()]
+        self._log(events)
         for exporter in self.exporters:
             exporter.write_events(events)
-        self._log(events)
         return events
 
     def finish(self) -> list[Event]:

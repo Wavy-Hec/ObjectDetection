@@ -210,7 +210,7 @@ are treated the same, and so are small and large videos.
 
 | Name | Value | What it does |
 |---|---|---|
-| `TIMEOUT_MS` | 5000 | Milliseconds to wait for a network camera |
+| `TIMEOUT_MS` | 5000 | Milliseconds to wait for a network camera. With an `http` address, FlowCount first checks whether it is a video file. That can take up to 30 seconds |
 | `ATTEMPTS` | 3 | How often a lost camera is opened again before the program reports it. It keeps trying after that |
 | `FIRST_WAIT_S` | 0.5 | Seconds before the first of these attempts. The wait doubles each time |
 | `COUNTED_FLASH_FRAMES` | 12 | Frames a vehicle stays yellow after it was counted |
@@ -230,8 +230,8 @@ are treated the same, and so are small and large videos.
 | `PATIENCE_S` | 5 | Seconds to wait while another program holds the database. It waits only once, until a save has worked again |
 | `PROGRESS_EVERY_S` | 5 | Seconds between progress messages |
 
-The pause between two rounds of attempts is one second. With `--live` it grows from 0.5 to
-10 seconds.
+After a round of attempts, the command line waits a second before the next one, and the
+dashboard starts it at once. With `--live`, the pause grows from 0.5 to 10 seconds.
 
 ### Fixed numbers in the dashboard
 

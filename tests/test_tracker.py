@@ -328,7 +328,8 @@ def test_a_sure_person_on_an_unsure_bike_is_still_followed():
     "person",
     [
         [110, 100, 140, 190],  # stands in front of it: feet lower than the wheels
-        [165, 80, 195, 150],  # next to it
+        [165, 80, 195, 150],  # next to it, on one side
+        [55, 80, 85, 150],  # and on the other
         [110, 20, 140, 100],  # behind it, further away
         [110, 120, 140, 165],  # a child behind it, lower than the handlebars
     ],

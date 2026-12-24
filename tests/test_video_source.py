@@ -272,13 +272,15 @@ def test_grabber_gives_up_waiting_but_not_trying():
     grabber.release()
 
 
-@pytest.mark.parametrize("address", ["rtsp://camera.example/1", "http://camera.example/mjpeg"])
-def test_a_dead_camera_cannot_block_for_minutes(capture, monkeypatch, address):
+def test_a_dead_camera_cannot_block_for_minutes(capture, monkeypatch):
     opened_with = []
-    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.append(given[1:]))
-    create_video_source(address)
-    limits = (cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
-    assert set(opened_with) == {(cv2.CAP_FFMPEG, limits)}
+    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.extend(given))
+    StreamSource("rtsp://camera.example/1")
+    *_, limits = opened_with
+    assert limits == [
+        *(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000),
+        *(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000),
+    ]
 
 
 def test_rewinding_starts_the_clock_again(clip):

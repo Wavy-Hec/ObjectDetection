@@ -331,7 +331,8 @@ def test_changing_the_lines_counts_a_video_again_from_the_start(options, tmp_pat
     assert len(events) == 3 and "exit" in events[1]
 
     db = sqlite3.connect(tmp_path / "web.db")
-    runs = db.execute("SELECT count(*) FROM events GROUP BY run_id").fetchall()
+    per_run = "SELECT count(kind) FROM runs LEFT JOIN events USING (run_id) GROUP BY run_id"
+    runs = db.execute(per_run).fetchall()
     assert runs == ([(2,)] if frames_seen == 10 else [(2,), (2,)])  # no half-finished runs
     db.close()
 

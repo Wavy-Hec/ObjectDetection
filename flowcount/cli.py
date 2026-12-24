@@ -289,6 +289,8 @@ def run(args: argparse.Namespace) -> None:
         if output:  # opened to add to it: finds a wrong folder, and keeps what is in the file
             Path(output).parent.mkdir(parents=True, exist_ok=True)
             open(output, "ab").close()
+            if not os.path.getsize(output):
+                os.remove(output)
         analytics = build_analytics(args, config, source, layout)
         writer = VideoWriter(output, source.fps, (source.width, source.height)) if output else None
         pipeline = Pipeline(
