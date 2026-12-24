@@ -116,6 +116,7 @@ def test_show_speed():
 def test_label_of_a_line_is_beside_it(line):
     drawn = road()
     drawn.count_line(*line, "north", 12, 4)
+    drawn.write_labels()
     (label,) = drawn._labels
     x1, y1, x2, y2 = label
     assert x1 >= 0 and x2 <= 1280 and y1 >= 0 and y2 <= 720
@@ -123,10 +124,23 @@ def test_label_of_a_line_is_beside_it(line):
     assert not cv2.clipLine((x1, y1, x2 - x1, y2 - y1), *line)[0]
 
 
+def test_label_of_a_line_avoids_the_other_lines():
+    """These are the two directions of a highway, close together."""
+    lines = [((922, 242), (876, 400)), ((600, 678), (797, 369))]
+    canvas = road()
+    for line in lines:
+        canvas.count_line(*line, "left", 88, 0)
+    canvas.write_labels()
+    assert len(canvas._labels) == 2
+    for x1, y1, x2, y2 in canvas._labels:
+        assert not any(cv2.clipLine((x1, y1, x2 - x1, y2 - y1), *line)[0] for line in lines)
+
+
 @pytest.mark.parametrize(("alert", "color", "other"), [(False, YELLOW, RED), (True, RED, YELLOW)])
 def test_color_of_a_line(alert, color, other):
     canvas = road()
     canvas.count_line((0, 300), (1280, 300), "line1", 1, 0, alert)
+    canvas.write_labels()
     assert tuple(canvas.frame[300, 900]) == color  # far from its label
     assert not has(canvas, other)
 
@@ -156,6 +170,7 @@ def test_inward_angle(line, angle):
 def test_zone():
     canvas = road()
     canvas.zone([(100, 100), (300, 100), (300, 300), (100, 300)], "z")
+    canvas.write_labels()
     assert has(canvas, BLUE)
     corners = [canvas.frame[y, x] for x in (110, 290) for y in (150, 290)]
     assert all((corner != 90).any() for corner in corners)
@@ -168,6 +183,7 @@ def test_labels_do_not_overlap():
     canvas = road()
     canvas.zone([(300, 200), (600, 200), (600, 400), (300, 400)], "shoulder   1 inside")
     canvas.count_line((590, 190), (800, 400), "eastbound", 12, 0)
+    canvas.write_labels()
     draw_vehicles(canvas, [track(1, (300, 205, 420, 300)), track(2, (560, 210, 660, 300))])
     boxes = canvas._labels
     for i, a in enumerate(boxes):
@@ -183,6 +199,7 @@ def test_objects_outside_the_picture():
     canvas.zone([(-200, 100), (200, 100), (200, 900)], "zone1")
     canvas.zone([(2000, 2000), (2100, 2000), (2100, 2100)], "far away")
     canvas.count_line((-100, 300), (3000, 300), "line1", 0, 0)
+    canvas.write_labels()
     draw_vehicles(Canvas(np.zeros((8, 8, 3), dtype=np.uint8)), [track(4, (0, 0, 8, 8))])
 
 

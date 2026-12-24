@@ -24,7 +24,10 @@ RULES = (ROOT / "docs" / "rules.md").read_text(encoding="utf-8")
 
 
 def numbers_in_the_code():
-    """{name: value} of every fixed number: those WRITTEN_LIKE_THIS, in modules and in classes."""
+    """{name: value} of every fixed number: those WRITTEN_LIKE_THIS, in modules and in classes.
+
+    A class can have its own value for a number of its parent, such as HlsSource.TIMEOUT_MS.
+    """
     found = {}
     for info in pkgutil.walk_packages(flowcount.__path__, "flowcount."):
         module = importlib.import_module(info.name)
@@ -32,13 +35,15 @@ def numbers_in_the_code():
         for place in (module, *classes):
             for name, value in vars(place).items():
                 if name[0].isupper() and name.isupper() and isinstance(value, int | float):
-                    found[name] = value
+                    parents = getattr(place, "__mro__", ())[1:]
+                    own = any(name in vars(parent) for parent in parents)
+                    found[f"{place.__name__}.{name}" if own else name] = value
     return {**found, "COLUMN_SECONDS": stats.COLUMN_SECONDS, "PAUSES_S": AlertWebhook.PAUSES_S}
 
 
 def numbers_on_the_page():
     """The same from the tables in rules.md."""
-    rows = re.findall(r"^\| `(\w+)` \| ([\d., ]+) \|", RULES, flags=re.M)
+    rows = re.findall(r"^\| `([\w.]+)` \| ([\d., ]+) \|", RULES, flags=re.M)
     values = {name: tuple(float(n) for n in text.split(", ")) for name, text in rows}
     return {name: value if len(value) > 1 else value[0] for name, value in values.items()}
 

@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0 - 2026-12-24
+
+FlowCount can count traffic from live cameras on the web, and there are many more examples.
+
+### New
+
+- [Live cameras](docs/live-cameras.md): commands for public cameras in the United States and Norway,
+  and how to find others.
+- Examples that aren't highways: a roundabout, a herd of bison, the entrance of a national park, a plane
+  and a boat. The clip of the roundabout is in [examples](examples/README.md).
+- `--stop-after SECONDS`, for example to count for ten minutes with a camera.
+
+### Changed
+
+- While `--learn-layout` watches the traffic, nothing is counted unless you give a line or zone.
+
+### Fixed
+
+- Many cameras on the web send their video in pieces (HLS, with `.m3u8` in the address). FlowCount took
+  them for lost while it waited for the next piece. It opened them again every few seconds, got the
+  same seconds a second time and counted their vehicles again. It now plays such a video at the
+  speed at which it was filmed, and after a lost connection it skips what it has already seen.
+- A counting line could run through the label of another one.
+
 ## 0.6.0 - 2026-12-24
 
 FlowCount can now also tell you when something is wrong: a vehicle that has stopped, a person or a

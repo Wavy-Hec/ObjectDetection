@@ -1,0 +1,12 @@
+# Files for the examples
+
+- `roundabout.mp4` shows a small roundabout in Brazil for 102 seconds. It is from the dataset
+  [Surveillance Camera View of Crosswalk](https://zenodo.org/records/24149113) (SCVC) by Sarah Alves,
+  Júlia Matos, Caio Cândido, Thiago Gomes and Michel Silva, and is licensed under
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). It was cut from the recording `MVI_7737`,
+  shrunk to 960x540 and compressed again, and the sound was removed. The authors ask you to cite their
+  paper "Pedestrian Crosswalks Surveillance: Mitigating 2D Occlusions through Monocular 3D
+  Reconstruction" (SIBGRAPI 2026).
+- `roundabout.yaml`, `a1.yaml` and `a42.yaml` are the counting lines for clips in the
+  [README](../README.md#examples).
+- `herd.yaml` is for counting bison.

@@ -1,0 +1,9 @@
+# A line across three of the four arms. A tree hides the fourth. "in" is into the roundabout.
+frame: [960, 540]
+lines:
+  - name: main road
+    points: [[662, 157], [662, 226]]
+  - name: hill
+    points: [[298, 146], [403, 146]]
+  - name: parking lot
+    points: [[634, 335], [384, 335]]

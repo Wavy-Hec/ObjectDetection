@@ -8,6 +8,7 @@ from helpers import track, watch
 from flowcount.analytics import FrameContext, LineCrossingCounter
 from flowcount.layout import Layout
 from flowcount.learning import LayoutLearner
+from flowcount.visualization import YELLOW
 
 ROAD = np.zeros((400, 600, 3), dtype=np.uint8)
 
@@ -57,6 +58,8 @@ def test_picture(tmp_path):
     assert learner.save(tmp_path / "road.yaml") == [tmp_path / "road.yaml", tmp_path / "road.jpg"]
     picture = cv2.imread(str(tmp_path / "road.jpg"))
     assert picture.shape == ROAD.shape and picture.max() > 200
+    yellow = (np.abs(picture.astype(int) - YELLOW).max(axis=2) < 60).sum()
+    assert yellow > 2000  # the lines have about 800 such pixels, and their labels the others
     assert not ROAD.any()  # drawn on a copy
 
 

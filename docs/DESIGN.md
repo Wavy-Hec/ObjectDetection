@@ -191,6 +191,9 @@ although nothing lies there:
    camera, the file is named after its address.
 3. Otherwise, one line across the middle of the picture. The sample clip has its own lines.
 
+With `--learn-layout`, only the first of these applies. Without a line or zone, FlowCount watches and
+counts nothing.
+
 A layout that was drawn on a picture of another size is stretched to fit.
 
 ## Skipping frames
@@ -202,7 +205,8 @@ before it has been detected three times.
 `--live` is for cameras. A second thread reads the camera all the time and keeps only the
 newest frame, so a slow computer skips frames instead of falling behind. It also times YOLO at
 the start, and then runs it on every frame, every second or every third, whatever the computer
-can keep up with.
+can keep up with. Without `--live`, a slow computer still handles every frame of a camera, but too
+late, and vehicles seem to stay in a zone for longer than they did.
 
 ## A camera that moves
 
@@ -236,6 +240,18 @@ the camera was moved while FlowCount wasn't running, or when it zooms.
 For a video, times come from the file, because phones and screen recorders don't film at an
 even rate. For a camera, times are clock time. Saved video follows these times: frames are
 repeated or left out so that it plays at the speed it happened.
+
+Cameras on the web mostly send their video in pieces a few seconds long (HLS, with `.m3u8` in the
+address). A piece arrives all at once, and then nothing comes until the next one is ready.
+FlowCount shows its frames at the speed at which they were filmed, by the times in the stream. So
+the picture is 10 to 40 seconds old, but plays evenly. When a piece comes a little late, the video
+then plays up to one and a half times as fast until it is on time again.
+
+Such a camera often keeps only its last three pieces. If FlowCount comes too late for one, it goes on
+with the next one at once. The time a vehicle stays in a zone is then a few seconds too short. After a
+lost connection, the camera sends its last pieces again. FlowCount remembers the last 3,000 frames and
+skips those, so that no vehicle counts twice. That also helps when a camera has stopped and its server
+still has the last pieces.
 
 Speeds are in pixels per frame. For km/h, FlowCount would have to know how large the road is
 in the picture.

@@ -26,6 +26,7 @@ results/
 *.layout.yaml
 *.mp4
 !flowcount/sample/i580.mp4
+!examples/roundabout.mp4
 *.avi
 *.db
 

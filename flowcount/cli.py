@@ -62,7 +62,11 @@ DEBRIS_AFTER_S = 30.0
 # The strips of all lines go into one picture, and a .jpg can't be higher than 65,535 pixels.
 MAX_STRIP_ROWS = 300
 
-# Seconds to wait before asking a lost camera for a frame again.
+# A camera is lost after this many seconds without a picture. Shorter pauses are normal.
+SILENT_AFTER_S = 5.0
+
+# Seconds to wait before asking a camera for a frame again, and before asking a lost one.
+RETRY_WAIT_S = 0.01
 LOST_CAMERA_WAIT_S = 1.0
 
 
@@ -79,7 +83,14 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "-i",
         required=True,
         metavar="VIDEO",
-        help="a video file, 0 for a webcam, an rtsp:// address, or 'sample' for the included clip",
+        help="a video file, 0 for a webcam, the address of a camera (rtsp://, https://), or "
+        "'sample' for the included clip",
+    )
+    parser.add_argument(
+        "--stop-after",
+        type=float,
+        metavar="SECONDS",
+        help="stop after this many seconds of a video, or of watching a camera",
     )
 
     group = parser.add_argument_group("what to count")
@@ -188,6 +199,8 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     args = parser.parse_args(argv)
+    if args.stop_after is not None and args.stop_after <= 0:
+        parser.error("--stop-after needs a number above 0")
     if args.expect_direction and not args.count_line:
         parser.error("--expect-direction needs a --count-line")
     for alert in ZONE_ALERTS:
@@ -215,10 +228,13 @@ def parse_points(text: str, width: int, height: int) -> list[list[float]]:
 
 
 def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
-    """Lines and zones from --layout, --count-line and --zone, or the usual ones without these."""
-    if not (args.layout or args.count_line or args.zone):
-        return usual_layout(args, source)
+    """Lines and zones from --layout, --count-line and --zone, or the usual ones without these.
+
+    With --learn-layout, there are no usual ones.
+    """
     width, height = source.width, source.height
+    if not (args.layout or args.count_line or args.zone):
+        return Layout((width, height)) if args.learn_layout else usual_layout(args, source)
     start = Layout.load(args.layout) if args.layout else Layout((width, height))
     # As a dict, so that from_dict() checks the new lines and zones and names them.
     data = start.scaled_to(width, height).to_dict()
@@ -249,7 +265,7 @@ def check_options(args: argparse.Namespace, layout: Layout, output: str | None) 
         for file in (Path(args.learn_layout), learned):
             if file and file.exists():
                 raise ValueError(f"{file} exists already. Choose another name for --learn-layout")
-    if not (layout.lines or layout.zones):
+    if not (layout.lines or layout.zones or args.learn_layout):
         raise ValueError("nothing to count: the layout has no lines and no zones")
     if args.strip and not layout.lines:
         raise ValueError("--strip needs a counting line")
@@ -381,7 +397,7 @@ def run(args: argparse.Namespace) -> None:
         )
         started = time.monotonic()
         try:
-            watch(source, pipeline, window, writer, config.video.fps_limit)
+            watch(source, pipeline, window, writer, config.video.fps_limit, args.stop_after)
         except KeyboardInterrupt:
             logger.info("Stopped")
         finally:
@@ -403,28 +419,33 @@ def watch(
     window: Window | None,
     writer: VideoWriter | None,
     fps_limit: float | None,
+    stop_after: float | None,
 ) -> None:
-    """Process frames until the video ends or the window is closed with q."""
+    """Process frames until the video or the time is over, or the window is closed with q."""
     # Drawing takes longer than tracking and counting, so skip it if nothing shows the result.
     draw = bool(window or writer or pipeline.analytics_manager.recorder)
     camera_is_lost = False
-    last_message = time.monotonic()
+    started = last_message = last_picture = time.monotonic()
     while True:
         frame_started = time.monotonic()
         _, frame = source.read()
+        seconds = time.monotonic() - started if source.is_live else source.timestamp
+        if stop_after is not None and seconds >= stop_after:
+            return
         if frame is None and not source.is_live:
             check_the_end(source, pipeline.frame_index)
             return
         if frame is None:
-            if not camera_is_lost:
+            if not camera_is_lost and time.monotonic() - last_picture > SILENT_AFTER_S:
+                camera_is_lost = True
                 logger.warning("No picture from %s. Trying until it is back", source.name)
-            camera_is_lost = True
+            pause = LOST_CAMERA_WAIT_S if camera_is_lost else RETRY_WAIT_S
             if window is None:
-                time.sleep(LOST_CAMERA_WAIT_S)
-            elif not window.wait(LOST_CAMERA_WAIT_S):
+                time.sleep(pause)
+            elif not window.wait(pause):
                 return
             continue
-        camera_is_lost = False
+        camera_is_lost, last_picture = False, time.monotonic()
 
         result = pipeline.process_frame(frame, annotate=draw, timestamp=source.timestamp)
         if writer:
@@ -460,7 +481,8 @@ def print_summary(
     analytics: AnalyticsManager, writer: VideoWriter | None, frames: int, seconds: float
 ) -> None:
     """Print the totals, and the files that were saved along the way."""
-    print_safely(f"\n{analytics.report()}\n")
+    report = analytics.report()
+    print_safely(f"\n{report}\n" if report else "")
     if frames:
         print_safely(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
 

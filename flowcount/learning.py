@@ -141,6 +141,7 @@ class LayoutLearner(Analyzer):
             name = ("up", "right", "down", "left")[round(inward_angle(p1, p2) / 90) % 4]
             layout.lines.append(LineSpec(name, (p1, p2)))
             canvas.count_line(p1, p2, name, line.ins, line.outs)
+        canvas.write_labels()
         layout.save(file)
         save_picture(picture_of(file), canvas.frame)
         return [Path(file), picture_of(file)]
