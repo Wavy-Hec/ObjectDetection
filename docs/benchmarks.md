@@ -136,16 +136,16 @@ were chosen on the same ones. So expect it to be a bit worse on your road.
 |---|---|---|---|
 | I-580, both recordings (27 minutes), with a zone around the road | 10 and 30 | there was nothing | 0 |
 | The same, with a zone over the whole picture with its trees and sky | 30 | | 0 |
-| | 10 | | 4 |
+| | 10 | | 3 |
 | Pictures of real bags and boxes, 18 to 48 pixels wide, pasted on the I-580 | 30 | 20 of 24, after 32 to 80 s | 0 |
 | `tramstop` and `abandonedBox` from CDnet 2014, where somebody puts down a red box | 10 | 2 of 2 | 1 |
-| Five clips of [bags that are left behind](https://huggingface.co/datasets/UniDataPro/abandoned-object-detection-video) | 10 | 2 of 5 | 1 |
+| Five clips of [bags that are left behind](https://huggingface.co/datasets/UniDataPro/abandoned-object-detection-video) | 10 | 2 of 5 | 2 |
 | `parking`, `streetLight` and `winterDriveway` from CDnet 2014 | 10 | there was nothing | 1 |
 
 In the three clips with a bag that it missed, the bag is alone for 11 seconds or less. Three of the
-four pasted things that it missed were gray. The four false alerts on the I-580 were in the trees and
-at the upper edge of the picture. The others were a crosswalk that came into view when a tram drove
-off, a second alert for a part of a bag, and a waiting car that YOLO didn't see.
+four pasted things that it missed were gray. The false alerts on the I-580 were all at the upper edge
+of the picture. The others were a crosswalk that came into view when a tram drove off, a second alert
+for a part of a bag, a spot next to a man on a bench, and a waiting car that YOLO didn't see.
 
 ### A camera that moves
 
