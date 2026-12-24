@@ -42,18 +42,20 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import sample
 from ..analytics import (
+    ALERTS,
     AnalyticsManager,
     Event,
     HeatmapAccumulator,
     LineCrossingCounter,
     Zone,
 )
-from ..analytics.base import how_long
+from ..analytics.base import ENDED_BY_EXIT, how_long
 from ..config import AppConfig
 from ..layout import Layout
 from ..logging_config import setup_logging
 from ..options import (
     add_shared_arguments,
+    add_webhook_argument,
     build_detector,
     build_tracker,
     is_same_file,
@@ -326,11 +328,18 @@ class DashboardEngine:
         if not self._history or self._history[-1][0] != column:
             self._history.append([column, 0, 0])
         for event in events:
+            if event.kind in ENDED_BY_EXIT:
+                continue
             if event.kind == "line_cross":
                 self._history[-1][1 if event.data["direction"] == "in" else 2] += 1
-            where = event.data.get("line") or event.data.get("zone")
             self._events.append(
-                {"time": self._time, "kind": event.kind, "text": event.summary(), "where": where}
+                {
+                    "time": self._time,
+                    "kind": event.kind,
+                    "text": event.summary(),
+                    "where": event.data.get("line") or event.data.get("zone"),
+                    "alert": event.kind in ALERTS,
+                }
             )
 
     def _numbers(self, result: ProcessResult) -> dict:
@@ -367,7 +376,7 @@ class DashboardEngine:
                 "name": zone.name,
                 "inside": zone.inside,
                 "longest_s": round(zone.longest_stay, 1),
-                "alert": zone.is_too_long(zone.longest_stay),
+                "alert": zone.alert,
             }
             for zone in zones
         ]
@@ -608,6 +617,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--export-csv", metavar="FILE", help="save every vehicle and event as CSV")
     parser.add_argument("--export-db", metavar="FILE", help="the same in a SQLite database")
+    add_webhook_argument(parser)
     parser.add_argument("--read-only", action="store_true", help="don't allow editing on the page")
     parser.add_argument(
         "--host", default="127.0.0.1", help="0.0.0.0 lets other computers in (default: 127.0.0.1)"

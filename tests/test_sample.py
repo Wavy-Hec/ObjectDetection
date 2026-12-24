@@ -28,7 +28,7 @@ def test_it_counts_what_a_person_counts():
     assert (westbound.total_in, westbound.total_out) == (34, 0)
     # One pickup is parked on the shoulder all the time, though trucks pass in front of it.
     assert (shoulder.visits, shoulder.inside) == (1, 1)
-    assert [e.kind for e in events if "zone" in e.data] == ["zone_enter", "dwell"]
+    assert [e.kind for e in events if "zone" in e.data] == ["zone_enter", "stalled"]
     assert shoulder.longest_stay > 44
 
 

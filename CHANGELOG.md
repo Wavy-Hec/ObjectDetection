@@ -2,6 +2,21 @@
 
 What changed in FlowCount, newest first.
 
+## [0.6.0] - 2026-12-24
+
+FlowCount can now also tell you when something is wrong. This comes from the
+`safety-guard` branch, which was tested on real footage for the first time, and rewritten
+where that was needed.
+
+### Added
+
+- Zones report vehicles that stand still (`--stalled`) and people (`--intrusion`), next to
+  long stays (`--dwell`). A queue gets one alert, and not one for each vehicle. You can set
+  all three in the dashboard and in a layout file.
+- Every alert except a wrong-way driver has an end: another event, for example
+  `stalled_clear`, with how long it lasted.
+- `--alert-webhook` sends alerts to a web address as JSON.
+
 ## [0.5.0] - 2026-12-24
 
 The count is more accurate, results are saved more safely, and the video and the

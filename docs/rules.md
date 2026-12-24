@@ -1,0 +1,195 @@
+# Every number and rule
+
+This page lists everything that is built into FlowCount. The settings you can change are in
+[config.yaml](../config.yaml), with their defaults. The numbers below are fixed in the code.
+`tests/test_docs.py` compares them with the code, and fails if one is missing here.
+
+[DESIGN.md](DESIGN.md) explains the ideas behind them.
+
+Distances and speeds are fractions of the vehicle's own box. So near and far vehicles are
+treated the same, and so are small and large videos.
+
+## What it looks for
+
+- Without `--classes` or `--preset`, FlowCount looks for cars, trucks, buses, motorcycles,
+  bicycles and people. A model you trained yourself looks for everything it knows.
+- `--preset` uses one of the lists in `presets.py`. All except `traffic` have names that
+  YOLO11 doesn't know, so they use YOLO-World. `none` looks for everything the model knows.
+- If you ask an official YOLO model for something it doesn't know, YOLO-World is used
+  instead. A model is official if its file is called like one, for example `yolo11n.pt`, or like
+  an export of one, for example `yolo11n.onnx` or `yolo11n_openvino_model`.
+- If a name is at least 85% the same as one the model knows, such as "cars", you get an
+  error instead.
+- YOLO-World reads names as text. Some short names are sent as a longer description, such as
+  "pen for writing" for `pen` (`WORLD_CLASS_PROMPTS` in `detector.py`). It often finds one
+  object under several names, so if boxes overlap by more than half, only the one with the
+  highest confidence is kept.
+- An exported model keeps the precision and usually the image size it was exported with.
+  `use_half` does nothing for it, and there is a warning if `image_size` can't be used. It is
+  tried on a black picture before any file is opened, because a broken one is only noticed then.
+  An `.engine` file needs an NVIDIA GPU, and YOLO-World has to be a `.pt` file.
+
+| Name | Value | What it does |
+|---|---|---|
+| `DEFAULT_WORLD_CONFIDENCE` | 0.35 | The lowest confidence used with YOLO-World |
+
+## Following vehicles
+
+- A person counts as the rider of a bicycle or motorcycle when the middle of their box is over
+  it, their head is above it and their feet are on it. If the bike is parked, they are only
+  walking past.
+- As soon as YOLO sees a bicycle or motorcycle under a person, the frames in which it saw only
+  a person no longer count for the type.
+- A vehicle is counted under the type it has when it crosses the line. The type can still
+  change after that.
+
+| Name | Value | What it does |
+|---|---|---|
+| `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. So are two boxes of bicycles or motorcycles |
+| `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side for the second match, for every frame since YOLO last ran. With `--detect-every 3` that is 0.9 |
+| `RIDER_INSIDE` | 0.7 | If YOLO finds only the rider or only the bike, this much of that box has to be inside the box around both |
+| `FEET_BELOW_BIKE` | 0.1 | How far a rider's feet may be below the box of the bike |
+| `PARKED_AFTER` | 30 | A bike is parked if nobody was on it this many detections ago, and it was in the same place, to within a tenth of its size |
+| `DETECTION_ERROR` | 0.03 | How far off a detected box usually is |
+| `SPEED_CHANGE` | 0.02 | How much a speed usually changes in one frame |
+| `UNKNOWN_SPEED` | 0.5 | How fast something may be that was detected only once |
+| `MAX_LIVE_DETECT_EVERY` | 3 | With `--live`, YOLO runs at least on every third frame |
+
+## Lines
+
+- A wrong-way driver is counted like any other vehicle, and reported as well.
+- A line that is drawn while a camera runs counts only what crosses it from then on.
+
+| Name | Value | What it does |
+|---|---|---|
+| `LINE_MARGIN` | 0.1 | How far past the line counts as crossed |
+| `SAME_PLACE` | 0.5 | A vehicle hasn't moved while this much of its box is where it was. Two boxes are in the same place if this much of one is inside the other |
+| `FARTHER_AWAY` | 0.25 | A vehicle has also moved if its box has less than this share of its former area |
+| `FORGET_AFTER_FRAMES` | 300 | Frames until a line forgets a vehicle that is no longer detected. If `max_age` is longer, that counts |
+
+## Zones
+
+- In a zone, a person and a vehicle are never taken for each other. A driver who gets out of a
+  parked truck is a second visit.
+- If YOLO draws several boxes on one parked vehicle, its visit ends when the last of them has
+  left.
+- Vehicles that are still in a zone when the video ends get a `zone_exit`, too.
+- In the CSV and the database, a `zone_exit` has the time when the vehicle was last seen. The
+  list in the dashboard shows when it was noticed, which can be some seconds later.
+
+| Name | Value | What it does |
+|---|---|---|
+| `EXIT_MARGIN` | 0.1 | How far outside a zone counts as left |
+| `SAME_VEHICLE` | 0.8 | Two boxes detected at the same time are one vehicle only if this much of one is inside the other. For trucks and buses `SAME_PLACE` is enough |
+| `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it had stood |
+| `CLOCK_WAS_SET_S` | 3600 | If more seconds than this pass between two frames, the computer's clock was changed. That gap isn't added to a stay |
+
+## Alerts
+
+- A vehicle stands still while at least half of its box is where it was (`SAME_PLACE`). Slow
+  traffic isn't stalled.
+- When something drives past in front of a vehicle, its box can jump. If it is back within 10
+  seconds (`LONGEST_HIDDEN_S`), and within the time it had stood there, it has stood still all
+  along.
+- Each stay, and each person, is reported once. A stalled vehicle is reported once for its
+  place, even if its number changes.
+- A `stalled` alert ends when nothing has stood in that place for 10 seconds
+  (`LONGEST_HIDDEN_S`). A `congestion` alert ends when fewer than three vehicles have stood
+  still for as long. Until then, no other vehicle in the zone is reported as stalled.
+- If the zone has several alerts at once, the picture and the dashboard show the most urgent
+  one: `intrusion`, then `stalled`, `congestion` and `dwell`.
+- The log and the list in the dashboard don't show `dwell_clear` and `intrusion_clear`, because
+  the `zone_exit` that comes with them says the same.
+
+| Name | Value | What it does |
+|---|---|---|
+| `STALLED_AFTER_S` | 10 | Seconds for `--stalled` without a number |
+| `INTRUSION_AFTER_S` | 1.5 | Seconds for `--intrusion` without a number |
+| `CONGESTION_VEHICLES` | 3 | This many vehicles standing still are a queue |
+| `STANDS_AFTER_S` | 3 | Seconds in one place until a vehicle counts as part of a queue |
+| `PAUSES_S` | 0, 2, 10 | Seconds before the first, second and third try to send an alert to `--alert-webhook` |
+| `TIMEOUT_S` | 5 | Seconds to wait for an answer |
+| `MAX_WAITING` | 100 | Alerts that can wait to be sent. More are dropped, and the log says so |
+| `LAST_CHANCE_S` | 10 | Seconds at the end for alerts that are still waiting |
+
+## Videos and cameras
+
+- `--input sample` is the clip that comes with FlowCount, unless there is a file with that
+  name.
+- An `http` address with a known length is treated as a video, any other as a camera.
+- If a video or a camera doesn't say its frame rate, or says 1000 or more, 30 is assumed (for
+  a webcam, `webcam_fps`). If a video has no times, they are worked out from the frame rate.
+- A video that ends before 90% of its length gets a warning.
+- After a round of attempts to open a lost camera, the command line waits a second before the
+  next round, and the dashboard starts it at once. With `--live`, the wait grows from 0.5 to
+  10 seconds.
+
+| Name | Value | What it does |
+|---|---|---|
+| `TIMEOUT_MS` | 5000 | Milliseconds to wait for a network camera. With an `http` address, FlowCount first checks whether it is a video file. That can take up to 30 seconds |
+| `ATTEMPTS` | 3 | How often a lost camera is opened again before the program reports it. It keeps trying after that |
+| `FIRST_WAIT_S` | 0.5 | Seconds before the first of these attempts. The wait doubles each time |
+
+## Pictures
+
+- A label is left out if it is wider than 1.25 times the vehicle, unless the vehicle has just
+  been counted or `--show-speed` is on.
+- `--trails` leaves out vehicles that have moved less than half the shorter side of their box.
+  Each point of a path is the average of 5 positions.
+- The frames per second on the screen are the average of the last 30 frames.
+- The heatmap shows the square root of the time. A place with half the heat of the hottest one
+  was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3% of the
+  width of the picture.
+- A strip shows at most 300 rows for all lines together.
+
+| Name | Value | What it does |
+|---|---|---|
+| `COUNTED_FLASH_FRAMES` | 12 | Frames a vehicle stays yellow after it was counted |
+| `ALERT_FLASH_FRAMES` | 30 | Frames a line stays red after a wrong-way driver |
+| `HISTORY_LENGTH` | 60 | Positions remembered for each vehicle. `--trails` draws the last 40 |
+| `GRID_WIDTH` | 320 | Columns of the grid the heatmap adds up on |
+| `WIDTH` | 1800 | Pixels in one row of a strip |
+| `MIN_WIDTH` | 400 | The same, for a very short video |
+| `HEIGHT` | 170 | Height of the traffic in a row, in pixels |
+| `MARGIN` | 30 | Height of the space for the ticks above it |
+| `STRETCH` | 4 | Pixels per frame, from left to right |
+| `MAX_ROWS` | 60 | Rows until a strip is full: 15 minutes at 30 frames a second |
+
+## Saved files
+
+- A CSV file is replaced by the next run that has the same name.
+- A video with more than 65 frames a second is saved at a rate with two decimals, because
+  MPEG-4 can't store more.
+- If another program still holds the database when FlowCount ends, the rows that couldn't be
+  saved are lost. FlowCount says so.
+
+| Name | Value | What it does |
+|---|---|---|
+| `MAX_WIDTH` | 1280 | Event clips are shrunk to this width |
+| `MAX_CLIP_S` | 60 | Seconds until a long clip is split |
+| `LONGEST_GAP_S` | 5 | A camera outage longer than this is cut from the saved video |
+| `SAVE_EVERY` | 50 | Frames between writes to the database. Events are written at once |
+| `PATIENCE_S` | 5 | Seconds to wait while another program holds the database. It waits only once, until a save has worked again |
+| `PROGRESS_EVERY_S` | 5 | Seconds between progress messages |
+
+## The dashboard
+
+- The chart and the table by type add up all lines. A vehicle that crosses two lines is in them
+  twice.
+- A sign stays red for 8 seconds after a wrong-way driver.
+- The chart of a camera shows at least the last 15 minutes.
+- A line or zone has to be in the picture at least partly. Its name can have 100 characters.
+- If YOLO fails, a video waits at that frame and tries again every second. A camera goes on
+  with the next frame.
+
+| Name | Value | What it does |
+|---|---|---|
+| `STREAM_WIDTH` | 1280 | The picture is shrunk to this width for the browser |
+| `JPEG_QUALITY` | 80 | The quality of that picture, from 0 to 100 |
+| `HEATMAP_EVERY_S` | 2 | Seconds between updates of the heatmap |
+| `NO_SIGNAL_AFTER_S` | 5 | Seconds without a frame until the page says that there is no signal |
+| `SAMPLE_PAUSE_S` | 5 | Seconds until the sample clip starts again |
+| `EVENTS_KEPT` | 30 | Events in the list |
+| `COLUMN_SECONDS` | 5, 10, 30, 60, 300, 600, 1800, 3600 | Possible lengths of a column in the chart. A video gets the first that makes 20 columns or fewer |
+| `CAMERA_COLUMN_S` | 60 | The length for a camera |
+| `COLUMNS_KEPT` | 60 | Columns in the chart |

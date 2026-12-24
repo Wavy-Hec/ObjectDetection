@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from . import sample
-from .analytics import CSVExporter, SQLiteExporter
+from .analytics import AlertWebhook, CSVExporter, SQLiteExporter
 from .config import AppConfig, load_config
 from .detector import COCO_CLASSES, ObjectDetector, is_official
 from .layout import Layout
@@ -81,6 +81,14 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     group.add_argument("--iou-threshold", type=float, help="overlap needed to match a box")
 
     parser.add_argument("--config", help="settings file (default: ./config.yaml)")
+
+
+def add_webhook_argument(group) -> None:
+    group.add_argument(
+        "--alert-webhook",
+        metavar="URL",
+        help="send every alert to this web address, as JSON",
+    )
 
 
 def resolve_config(args: argparse.Namespace) -> AppConfig:
@@ -200,12 +208,14 @@ def build_tracker(config: AppConfig) -> Tracker:
 
 
 def open_exporters(args: argparse.Namespace, source: VideoSource) -> list:
-    """The files that --export-db and --export-csv ask for."""
+    """What --export-db, --export-csv and --alert-webhook ask for."""
     exporters: list = []
     if args.export_db:  # first, because this fails if the file is no database
         exporters.append(SQLiteExporter(args.export_db, source=source.name))
     if args.export_csv:
         exporters.append(CSVExporter(args.export_csv))
+    if args.alert_webhook:
+        exporters.append(AlertWebhook(args.alert_webhook, source=source.name))
     return exporters
 
 

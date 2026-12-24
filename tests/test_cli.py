@@ -2,6 +2,7 @@
 
 import csv
 import io
+import json
 import os
 import signal
 import sqlite3
@@ -15,7 +16,7 @@ import pytest
 
 from flowcount import cli, sample
 from flowcount import options as shared
-from flowcount.analytics import CSVExporter, LineStrip
+from flowcount.analytics import AlertWebhook, CSVExporter, LineStrip
 from flowcount.cli import main, parse_points
 from flowcount.config import AppConfig
 from flowcount.layout import Layout, LineSpec, ZoneSpec
@@ -228,6 +229,11 @@ def test_being_stopped_still_saves_and_reports(road_video, blob_detector, capsys
         ("--input road.mp4 --strip strip.gif", "cannot write a picture to strip.gif"),
         ("--input road.mp4 --zone 0,0,9,0,9,9 --strip s.jpg", "--strip needs a counting line"),
         ("--input road.mp4 --record-alerts clips", "--record-alerts needs something to alert on"),
+        ("--input road.mp4 --alert-webhook https://a.example", "--alert-webhook needs something"),
+        (
+            "--input road.mp4 --zone 0,0,9,0,9,9 --stalled --alert-webhook a.example",
+            "cannot send alerts to 'a.example'",
+        ),
     ],
 )
 def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, options, message):
@@ -238,7 +244,10 @@ def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, options, mess
     assert out == ""  # nobody had to wait for the end of the video to hear it
 
 
-@pytest.mark.parametrize("options", ["--dwell 5", "--expect-direction in", "--detect-every 0"])
+@pytest.mark.parametrize(
+    "options",
+    ["--dwell 5", "--stalled", "--intrusion", "--expect-direction in", "--detect-every 0"],
+)
 def test_options_that_would_do_nothing_are_refused(options, capsys):
     with pytest.raises(SystemExit) as stop:
         flowcount(f"--input road.mp4 {options}")
@@ -541,3 +550,32 @@ def test_a_wrong_folder_leaves_the_last_results_alone(road_video, tmp_path, mist
     (tmp_path / "earlier.csv").write_text("yesterday's counts")
     assert flowcount(f"--input road.mp4 --export-csv earlier.csv {mistake}") == 1
     assert (tmp_path / "earlier.csv").read_text() == "yesterday's counts"
+
+
+@pytest.mark.parametrize(
+    ("options", "seconds"),
+    [
+        ("", (None, None, None)),
+        ("--stalled", (None, cli.STALLED_AFTER_S, None)),
+        ("--intrusion --dwell 60", (60, None, cli.INTRUSION_AFTER_S)),
+        ("--stalled 30 --intrusion 3", (None, 30, 3)),
+    ],
+)
+def test_alerts_go_for_every_zone_on_the_command_line(road_video, options, seconds):
+    zones = "--zone 0,0,9,0,9,9 --zone 50%,0,100%,0,100%,50%"
+    args = cli.parse_arguments(f"--input road.mp4 {zones} {options}".split())
+    with create_video_source("road.mp4") as source:
+        layout = cli.choose_layout(args, source)
+    assert [(z.dwell, z.stalled, z.intrusion) for z in layout.zones] == [seconds, seconds]
+
+
+def test_alerts_are_sent_to_a_web_address(road_video, monkeypatch):
+    sent = []
+    monkeypatch.setattr(AlertWebhook, "_post", lambda self, request, _: sent.append(request.data))
+    zone = "--zone 40,50,120,50,120,190,40,190 --dwell 0.5"
+    assert flowcount(f"--input road.mp4 {zone} --alert-webhook https://example.com/hook") == 0
+    told = [json.loads(message) for message in sent]
+    assert [(t["kind"], t["source"]) for t in told] == [
+        ("dwell", "road.mp4"),
+        ("dwell_clear", "road.mp4"),
+    ]

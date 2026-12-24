@@ -26,10 +26,11 @@ from .analytics import (
 )
 from .analytics.base import check_picture_name, how_long, save_picture
 from .config import AppConfig
-from .layout import Layout
+from .layout import ZONE_ALERTS, Layout
 from .logging_config import setup_logging
 from .options import (
     add_shared_arguments,
+    add_webhook_argument,
     build_detector,
     build_tracker,
     is_same_file,
@@ -48,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 # Seconds between progress messages.
 PROGRESS_EVERY_S = 5.0
+
+# --stalled and --intrusion without a number mean this many seconds.
+STALLED_AFTER_S = 10.0
+INTRUSION_AFTER_S = 1.5
 
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
@@ -93,6 +98,24 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         help="alert on anything that stays in a --zone this long; goes for all of them",
     )
     group.add_argument(
+        "--stalled",
+        type=float,
+        nargs="?",
+        const=STALLED_AFTER_S,
+        metavar="SECONDS",
+        help="alert on vehicles that stand still in a --zone this long "
+        f"(without a number: {STALLED_AFTER_S:g})",
+    )
+    group.add_argument(
+        "--intrusion",
+        type=float,
+        nargs="?",
+        const=INTRUSION_AFTER_S,
+        metavar="SECONDS",
+        help="alert on people who are in a --zone this long "
+        f"(without a number: {INTRUSION_AFTER_S:g})",
+    )
+    group.add_argument(
         "--layout",
         metavar="FILE",
         help="lines and zones drawn in the dashboard (default: those drawn for this video)",
@@ -123,8 +146,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     clips.add_argument(
         "--record-alerts",
         metavar="DIR",
-        help="the same, but only for wrong-way drivers and long stays",
+        help="the same, but only for alerts",
     )
+    add_webhook_argument(group)
 
     group = parser.add_argument_group("picture")
     group.add_argument("--no-display", action="store_true", help="don't open a window")
@@ -143,8 +167,9 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.expect_direction and not args.count_line:
         parser.error("--expect-direction needs a --count-line")
-    if args.dwell and not args.zone:
-        parser.error("--dwell needs a --zone")
+    for alert in ZONE_ALERTS:
+        if getattr(args, alert) and not args.zone:
+            parser.error(f"--{alert} needs a --zone")
     return args
 
 
@@ -173,8 +198,9 @@ def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
     for text in args.count_line:
         points = parse_points(text, width, height)
         data["lines"].append({"points": points, "expect": args.expect_direction})
+    alerts = {alert: getattr(args, alert) for alert in ZONE_ALERTS}
     for text in args.zone:
-        data["zones"].append({"points": parse_points(text, width, height), "dwell": args.dwell})
+        data["zones"].append({"points": parse_points(text, width, height), **alerts})
     return Layout.from_dict(data)
 
 
@@ -189,11 +215,14 @@ def check_options_make_sense(args: argparse.Namespace, layout: Layout, output: s
         raise ValueError("nothing to count: the layout has no lines and no zones")
     if args.strip and not layout.lines:
         raise ValueError("--strip needs a counting line")
-    alerts = [line.expect for line in layout.lines] + [zone.dwell for zone in layout.zones]
-    if args.record_alerts and not any(alerts):
-        raise ValueError(
-            "--record-alerts needs something to alert on: --expect-direction or --dwell"
-        )
+    alerts = [line.expect for line in layout.lines]
+    alerts += [getattr(zone, alert) for zone in layout.zones for alert in ZONE_ALERTS]
+    for option in ("record_alerts", "alert_webhook"):
+        if getattr(args, option) and not any(alerts):
+            raise ValueError(
+                f"--{option.replace('_', '-')} needs something to alert on: "
+                "--expect-direction, --dwell, --stalled or --intrusion"
+            )
 
 
 def build_analytics(

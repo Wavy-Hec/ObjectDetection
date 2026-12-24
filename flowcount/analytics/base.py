@@ -25,11 +25,19 @@ class FrameContext:
     frame: np.ndarray | None = None  # as it came from the camera, nothing drawn on it
 
 
+# Events that somebody should look at. When one is over, there is another event with "_clear"
+# at the end of its name, except for wrong-way drivers.
+ALERTS = frozenset({"wrong_way", "dwell", "stalled", "intrusion", "congestion"})
+
+# These always come together with a zone_exit, so the log and the dashboard don't list them.
+ENDED_BY_EXIT = frozenset({"dwell_clear", "intrusion_clear"})
+
+
 @dataclass
 class Event:
     """Something that happened, such as a crossing."""
 
-    kind: str  # "line_cross", "wrong_way", "zone_enter", "zone_exit" or "dwell"
+    kind: str  # "line_cross", "zone_enter", "zone_exit", one of ALERTS, or "dwell_clear" etc.
     track_id: int
     class_label: str
     frame_index: int
@@ -41,12 +49,20 @@ class Event:
         who = f"{self.class_label} {self.track_id}"
         line, zone = self.data.get("line"), self.data.get("zone")
         direction, dwell = self.data.get("direction"), how_long(self.data.get("dwell_s", 0))
+        vehicles = self.data.get("vehicles")
         return {
             "line_cross": f"{who} crossed {line}, {direction}",
             "wrong_way": f"{who} went the wrong way over {line}",
             "zone_enter": f"{who} entered {zone}",
             "zone_exit": f"{who} left {zone} after {dwell}",
             "dwell": f"{who} has been in {zone} for {dwell}",
+            "dwell_clear": f"{who} is no longer in {zone}",
+            "stalled": f"{who} has stood still in {zone} for {dwell}",
+            "stalled_clear": f"{who} no longer stands in {zone}, after {dwell}",
+            "intrusion": f"{who} is in {zone}",
+            "intrusion_clear": f"{who} is no longer in {zone}, after {dwell}",
+            "congestion": f"{vehicles} vehicles stand still in {zone}",
+            "congestion_clear": f"the queue in {zone} is gone after {dwell}",
         }.get(self.kind, f"{who}: {self.kind}")
 
 

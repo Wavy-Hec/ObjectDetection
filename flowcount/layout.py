@@ -10,7 +10,9 @@ Draw them in the dashboard, or write the file by hand::
     zones:
       - name: bus stop
         points: [[100, 100], [300, 100], [300, 300], [100, 300]]
-        dwell: 10             # optional: alert after this many seconds
+        dwell: 60             # optional: alert on whatever stays this many seconds
+        stalled: 10           # optional: on a vehicle that stands still this many seconds
+        intrusion: 1.5        # optional: on a person who is inside this many seconds
 
 Points are pixels, counted from the top-left corner. If the video has another
 size than ``frame``, they are scaled to fit.
@@ -20,7 +22,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +31,9 @@ import yaml
 from .analytics.base import Analyzer, Point
 from .analytics.line_counter import LineCrossingCounter
 from .analytics.zones import Zone
+
+# What a zone can report, each after a number of seconds.
+ZONE_ALERTS = ("dwell", "stalled", "intrusion")
 
 
 @dataclass(frozen=True)
@@ -42,7 +47,9 @@ class LineSpec:
 class ZoneSpec:
     name: str
     points: tuple[Point, ...]
-    dwell: float | None = None  # seconds
+    dwell: float | None = None  # seconds, as for the next two
+    stalled: float | None = None
+    intrusion: float | None = None
 
 
 @dataclass
@@ -79,10 +86,13 @@ class Layout:
         for name, item, points in _items(data, "zone"):
             if len(points) < 3:
                 raise ValueError(f"{name} needs at least 3 points, got {len(points)}")
-            dwell = item.get("dwell")
-            if dwell is not None and not (_is_number(dwell) and dwell > 0):
-                raise ValueError(f"{name}: dwell should be a number of seconds, got {dwell!r}")
-            layout.zones.append(ZoneSpec(name, points, dwell))
+            alerts = {alert: item.get(alert) for alert in ZONE_ALERTS}
+            for alert, seconds in alerts.items():
+                if seconds is not None and not (_is_number(seconds) and seconds > 0):
+                    raise ValueError(
+                        f"{name}: {alert} should be a number of seconds, got {seconds!r}"
+                    )
+            layout.zones.append(ZoneSpec(name, points, **alerts))
 
         width, height = layout.frame
         specs: list[LineSpec | ZoneSpec] = [*layout.lines, *layout.zones]
@@ -95,16 +105,17 @@ class Layout:
     def to_dict(self) -> dict[str, Any]:
         """Plain lists and numbers, ready for YAML or JSON."""
 
-        def plain(spec: LineSpec | ZoneSpec, extra: str) -> dict[str, Any]:
+        def plain(spec: LineSpec | ZoneSpec, *extras: str) -> dict[str, Any]:
             item: dict[str, Any] = {"name": spec.name, "points": [list(p) for p in spec.points]}
-            if getattr(spec, extra) is not None:
-                item[extra] = getattr(spec, extra)
+            for extra in extras:
+                if getattr(spec, extra) is not None:
+                    item[extra] = getattr(spec, extra)
             return item
 
         return {
             "frame": list(self.frame),
             "lines": [plain(line, "expect") for line in self.lines],
-            "zones": [plain(zone, "dwell") for zone in self.zones],
+            "zones": [plain(zone, *ZONE_ALERTS) for zone in self.zones],
         }
 
     @classmethod
@@ -139,8 +150,8 @@ class Layout:
 
         return Layout(
             (width, height),
-            [LineSpec(line.name, move(line.points), line.expect) for line in self.lines],
-            [ZoneSpec(zone.name, move(zone.points), zone.dwell) for zone in self.zones],
+            [replace(line, points=move(line.points)) for line in self.lines],
+            [replace(zone, points=move(zone.points)) for zone in self.zones],
         )
 
     def analyzers(
@@ -156,8 +167,9 @@ class Layout:
         analyzers: list[Analyzer] = []
         for area in self.zones:
             zone = old_zones.pop(area.points, None) or Zone(area.points)
-            zone.name, zone.dwell_alert_s = area.name, area.dwell
-            zone.grace_frames = grace_frames
+            zone.name, zone.grace_frames = area.name, grace_frames
+            zone.dwell_alert_s = area.dwell
+            zone.stalled_alert_s, zone.intrusion_alert_s = area.stalled, area.intrusion
             analyzers.append(zone)
         for spec in self.lines:
             line = old_lines.pop(spec.points, None) or LineCrossingCounter(*spec.points)
@@ -188,7 +200,8 @@ def _items(data: dict, kind: str):
         name = " ".join(str(item.get("name") or next(free)).split())  # on one line
         if len(name) > 100:
             raise ValueError(f"{name[:20]}...: a name can have at most 100 characters")
-        if unknown := item.keys() - {"name", "points", "expect" if kind == "line" else "dwell"}:
+        extras = ("expect",) if kind == "line" else ZONE_ALERTS
+        if unknown := item.keys() - {"name", "points", *extras}:
             raise ValueError(f"{name}: a {kind} has no setting {sorted(map(str, unknown))[0]!r}")
         if name in names:
             raise ValueError(f"two {kind}s are called {name!r}")

@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from ..visualization import Canvas
-from .base import Analyzer, Event, FrameContext
+from .base import ENDED_BY_EXIT, Analyzer, Event, FrameContext
 from .recorder import EventClipRecorder
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,8 @@ class AnalyticsManager:
     @staticmethod
     def _log(events: list[Event]) -> None:
         for event in events:
-            logger.info("%s", event.summary())
+            if event.kind not in ENDED_BY_EXIT:
+                logger.info("%s", event.summary())
 
     def draw(self, canvas: Canvas) -> None:
         for analyzer in self.analyzers:

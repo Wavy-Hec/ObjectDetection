@@ -21,9 +21,6 @@ from .base import Event
 
 logger = logging.getLogger(__name__)
 
-# What counts as an alert, for recording only what needs a look.
-ALERTS = frozenset({"wrong_way", "dwell"})
-
 
 class EventClipRecorder:
     # Clips are shrunk to this width. It keeps the seconds held in memory small:

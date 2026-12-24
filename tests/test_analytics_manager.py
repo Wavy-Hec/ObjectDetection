@@ -74,3 +74,18 @@ def test_report_covers_every_line_and_zone():
     lines = [LineCrossingCounter((0, 1), (1, 1), name=n) for n in ("north", "south")]
     text = AnalyticsManager([zone, *lines]).report()
     assert all(name in text for name in ("bus stop", "north", "south"))
+
+
+def test_the_log_has_one_line_when_a_vehicle_with_an_alert_leaves(make_track, make_ctx, caplog):
+    zone = Zone([(0, 0), (100, 0), (100, 100), (0, 100)], "bay", dwell_alert_s=1, grace_frames=0)
+    manager = AnalyticsManager([zone])
+    with caplog.at_level("INFO"):
+        for i in range(20):  # two seconds
+            manager.update(make_ctx([make_track(7, [40, 40, 60, 60], "car")], i, i / 10))
+        events = manager.update(make_ctx([], 40, 4.0))
+    assert [event.kind for event in events] == ["dwell_clear", "zone_exit"]
+    assert [record.getMessage() for record in caplog.records] == [
+        "car 7 entered bay",
+        "car 7 has been in bay for 1 s",
+        "car 7 left bay after 2 s",
+    ]

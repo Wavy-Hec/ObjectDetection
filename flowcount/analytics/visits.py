@@ -1,0 +1,84 @@
+"""One vehicle's stay in a zone."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from ..boxes import SAME_PLACE, share_inside, share_of_smaller
+from .base import FrameContext
+
+# A vehicle that was standing may be hidden for as long as it had stood there, but for no more
+# than this many seconds.
+LONGEST_HIDDEN_S = 10
+
+# If more seconds than this pass between two frames, the computer's clock was changed (a
+# Raspberry Pi sets it some time after it has started). That gap isn't added to a stay.
+CLOCK_WAS_SET_S = 3600
+
+
+class Standstill:
+    """How long a vehicle has stood in one place.
+
+    When something drives past in front of it, its box can jump for a moment. That must not
+    start the time again, so a vehicle has only moved if it stays away from its old place.
+    Times are in seconds.
+    """
+
+    def __init__(self, box: Sequence[float], now: float):
+        self.box = box
+        self.began = self.last_there = now
+
+    @property
+    def seconds(self) -> float:
+        return self.last_there - self.began
+
+    def see(self, box: Sequence[float], now: float) -> None:
+        if share_inside(box, self.box) >= SAME_PLACE:
+            self.last_there = now
+        elif now - self.last_there > min(self.seconds, LONGEST_HIDDEN_S):
+            self.box, self.began, self.last_there = box, now, now
+
+
+@dataclass(eq=False)
+class Visit:
+    track_id: int  # its number when it came in
+    class_label: str
+    first_frame: int
+    last_frame: int  # the last one with this vehicle
+    last_seen: float  # timestamp of that frame
+    box: Sequence[float]  # in that frame
+    place: Sequence[float]  # its box where it stands, or last stood
+    standstill: Standstill
+    stay: float = 0.0  # seconds inside
+    came_there: float = 0.0  # its stay when it came to that place
+    numbers: dict[int, int] = field(default_factory=dict)  # track id -> last frame with it
+    alerts: set[str] = field(default_factory=set)  # "dwell" and "intrusion", once reported
+
+    @classmethod
+    def start(cls, track, ctx: FrameContext) -> Visit:
+        now, frame, box = ctx.timestamp, ctx.frame_index, track.bbox
+        return cls(track.id, track.class_label, frame, frame, now, box, box, Standstill(box, now))
+
+    @property
+    def may_be_hidden_for(self) -> float:
+        """Seconds."""
+        return min(self.stay - self.came_there, LONGEST_HIDDEN_S)
+
+    def see(self, track, ctx: FrameContext) -> None:
+        """The vehicle is in this frame, too."""
+        passed = ctx.timestamp - self.last_seen
+        if 0 < passed < CLOCK_WAS_SET_S:
+            self.stay += passed
+        if track.time_since_update == 0:
+            self.standstill.see(track.bbox, ctx.timestamp)
+            # Not is_elsewhere(): without its trailer, the box of a parked truck is much smaller.
+            if share_inside(track.bbox, self.place) < SAME_PLACE:
+                self.place, self.came_there = track.bbox, self.stay
+        self.last_frame, self.last_seen, self.box = ctx.frame_index, ctx.timestamp, track.bbox
+        self.class_label = track.class_label
+        self.numbers[track.id] = ctx.frame_index
+
+    def shares_place(self, box: Sequence[float]) -> float:
+        """How much of a box lies inside this vehicle's, or the other way round."""
+        return max(share_of_smaller(box, self.box), share_of_smaller(box, self.place))

@@ -1,9 +1,9 @@
-"""Overlap of boxes."""
+"""Arithmetic with boxes."""
 
 import numpy as np
 import pytest
 
-from flowcount.boxes import grow, is_elsewhere, overlap, overlaps, share_inside
+from flowcount.boxes import grow, iou, iou_matrix, is_elsewhere, share_inside, share_of_smaller
 
 BOX = [0, 0, 20, 10]
 
@@ -19,9 +19,9 @@ BOX = [0, 0, 20, 10]
         ([5, 5, 5, 5], 0.0),  # no size at all
     ],
 )
-def test_overlap(other, expected):
-    table = overlaps(np.array([BOX], dtype=float), np.array([other], dtype=float))
-    assert overlap(BOX, other) == table[0, 0] == pytest.approx(expected)
+def test_iou(other, expected):
+    table = iou_matrix(np.array([BOX], dtype=float), np.array([other], dtype=float))
+    assert iou(BOX, other) == table[0, 0] == pytest.approx(expected)
 
 
 def test_share_inside():
@@ -31,6 +31,7 @@ def test_share_inside():
     assert share_inside([5, 5, 8, 15], place) == 0.5
     assert share_inside([30, 0, 40, 10], place) == 0
     assert share_inside([5, 5, 5, 5], place) == 0  # no area at all
+    assert share_of_smaller(place, [0, 0, 10, 5]) == share_of_smaller([0, 0, 10, 5], place) == 1
 
 
 def test_grow_pushes_every_side_outwards():

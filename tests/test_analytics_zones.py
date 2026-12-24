@@ -324,6 +324,7 @@ def test_events_carry_the_time_they_happened(make_track, make_ctx):
     assert [(e.kind, e.timestamp) for e in events] == [
         ("zone_enter", 1.0),
         ("dwell", 7.0),
+        ("dwell_clear", 9.0),
         ("zone_exit", 9.0),
     ]
 
@@ -404,3 +405,152 @@ def test_a_vehicle_that_is_only_expected_in_the_zone_is_not_inside(make_track, m
         x = 20 + 15 * i
         frames.append([make_track(1, [x, 160, x + 60, 200], "truck", time_since_update=i)])
     assert _watch(zone, make_ctx, frames) == []
+
+
+# Alerts for vehicles that stand still, and for people.
+
+ROAD = [(0, 100), (1000, 100), (1000, 300), (0, 300)]
+
+
+def _drive(zone, make_track, make_ctx, xs, seconds=0.1, label="car", start=0):
+    """One vehicle, with its middle at each of these places in turn."""
+    events = []
+    for i, x in enumerate(xs, start):
+        track = [make_track(1, [x - 40, 150, x + 40, 200], label)] if x is not None else []
+        events += zone.update(make_ctx(track, i, i * seconds))
+    return [(e.kind, round(e.timestamp, 1), e.data.get("dwell_s")) for e in events]
+
+
+def test_a_vehicle_that_stops_is_reported(make_track, make_ctx):
+    zone = Zone(ROAD, "road", stalled_alert_s=10)
+    events = _drive(
+        zone, make_track, make_ctx, [*range(100, 500, 10), *[500] * 150]
+    )  # stops at 4 s
+    kind, when, stood = events[1]
+    assert (len(events), kind) == (2, "stalled")  # after zone_enter, and only once
+    assert 13 < when < 14.5 and 10 <= stood < 10.2
+    assert zone.alert == "stalled"
+
+
+def test_slow_traffic_is_not_stalled(make_track, make_ctx):
+    """8 px in a second: it takes 10 s for its own length, and that is walking pace."""
+    zone = Zone(ROAD, "road", stalled_alert_s=10)
+    events = _drive(zone, make_track, make_ctx, [100 + 0.8 * i for i in range(1000)])
+    assert [kind for kind, *_ in events] == ["zone_enter"]
+    assert zone.alert is None
+
+
+def test_a_stall_is_over_when_the_vehicle_has_driven_off(make_track, make_ctx):
+    """Ten seconds later, because until then something could just be in front of it."""
+    zone = Zone(ROAD, "road", stalled_alert_s=10)
+    way = [*[500] * 200, *range(500, 1200, 10), *[None] * 100]
+    events = _drive(zone, make_track, make_ctx, way)
+    assert [kind for kind, *_ in events] == ["zone_enter", "stalled", "zone_exit", "stalled_clear"]
+    _, when, stood = events[3]
+    assert (when, stood) == pytest.approx((20.3, 20.3), abs=0.2)  # when it was last seen there
+    assert zone.alert is None
+
+
+def test_a_stalled_vehicle_can_vanish(make_track, make_ctx):
+    zone = Zone(ROAD, "road", stalled_alert_s=10)
+    events = _drive(zone, make_track, make_ctx, [*[500] * 200, *[None] * 200])
+    assert sorted(kind for kind, *_ in events) == [
+        "stalled", "stalled_clear", "zone_enter", "zone_exit",
+    ]  # fmt: skip
+
+
+def test_a_passing_truck_does_not_restart_the_clock(make_track, make_ctx):
+    """In the sample clip, the box of the parked pickup jumps for 1.4 s while a truck passes."""
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10), []
+    for i in range(150):
+        box = [500, 135, 610, 180] if 50 <= i < 64 else [460, 150, 540, 200]
+        events += zone.update(make_ctx([make_track(1, box, "car")], i, i / 10))
+    ((kind, when),) = [(e.kind, e.timestamp) for e in events if "zone" not in e.kind]
+    assert (kind, when) == ("stalled", pytest.approx(10, abs=0.2))
+
+
+def test_cars_that_appear_at_the_same_spot_are_not_one_standing_vehicle(make_track, make_ctx):
+    """On a highway, they all come into view at about the same place."""
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10), []
+    for i in range(300):  # a new car every second, each in view for two seconds
+        cars = [(n, i - 10 * n) for n in range(30) if 0 <= i - 10 * n < 20]
+        tracks = [
+            make_track(n, [100 + 30 * age, 150, 180 + 30 * age, 200], "car") for n, age in cars
+        ]
+        events += zone.update(make_ctx(tracks, i, i / 10))
+    assert zone.visits == 30
+    assert not [e for e in events if e.kind == "stalled"]
+
+
+def test_an_alarm_stays_at_its_place_when_a_number_jumps_to_a_passing_car(make_track, make_ctx):
+    """The tracker does this now and then. The parked car gets a new number a moment later."""
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10), []
+    parked = [460, 150, 540, 200]
+    for i in range(400):
+        x = 500 + 12 * (i - 200)
+        tracks = [make_track(1, parked if i < 200 else [x - 40, 160, x + 40, 215], "car")]
+        if i >= 205:
+            tracks.append(make_track(2, parked, "car"))
+        events += zone.update(make_ctx([t for t in tracks if t.bbox[0] < 1000], i, i / 10))
+    assert [e.kind for e in events if "zone" not in e.kind] == ["stalled"]
+
+
+def test_whatever_yolo_makes_of_a_stalled_truck_it_is_one_alert(make_track, make_ctx):
+    """New numbers, another type, a box with and without the trailer, and 5 s out of sight."""
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10), []
+    for i in range(600):
+        box = [400, 150, 460, 200] if i // 70 % 2 else [400, 150, 620, 210]
+        track = make_track(1 + i // 100, box, "truck" if i // 50 % 2 else "car")
+        events += zone.update(make_ctx([] if 300 <= i < 350 else [track], i, i / 10))
+    assert [e.kind for e in events] == ["zone_enter", "stalled"]
+
+
+def test_people_and_vehicles_have_their_own_alerts(make_track, make_ctx):
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10, intrusion_alert_s=1.5), []
+    for i in range(300):
+        person = make_track(1, [300, 150, 320, 200], "person")
+        car = make_track(2, [500, 150, 580, 200], "car")
+        events += zone.update(make_ctx([person, car], i, i / 10))
+    told = [(e.kind, e.track_id, round(e.timestamp, 1)) for e in events if "zone" not in e.kind]
+    assert told == [("intrusion", 1, 1.5), ("stalled", 2, 10.0)]
+
+
+def test_a_person_who_leaves_ends_the_intrusion(make_track, make_ctx):
+    zone = Zone(ROAD, "road", intrusion_alert_s=1.5)
+    walk = [*[500] * 40, *range(500, 1200, 10)]
+    events = _drive(zone, make_track, make_ctx, walk, label="person")
+    assert [kind for kind, *_ in events] == [
+        "zone_enter", "intrusion", "intrusion_clear", "zone_exit",
+    ]  # fmt: skip
+
+
+def test_a_queue_is_one_alert_and_not_one_for_each_car(make_track, make_ctx):
+    """Four cars stop one after the other. Later the first three drive on, one stays."""
+    zone, events = Zone(ROAD, "road", stalled_alert_s=10), []
+    for i in range(900):
+        cars = []
+        for n in range(4):
+            x = min(800 - 150 * n, 10 * (i - 30 * n))
+            if i > 400 and n < 3:
+                x += 20 * (i - 400)
+            if x > 0:
+                cars.append(make_track(n, [x - 40, 150, x + 40, 200], "car"))
+        events += zone.update(make_ctx(cars, i, i / 10))
+    alerts = [(e.kind, round(e.timestamp)) for e in events if "zone" not in e.kind]
+    assert [kind for kind, _ in alerts] == ["congestion", "congestion_clear", "stalled"]
+    assert next(e for e in events if e.kind == "congestion").data["vehicles"] >= 3
+    assert alerts[2][1] >= alerts[1][1] + 10  # the clock starts again when the queue is gone
+
+
+def test_the_end_of_the_video_is_not_the_end_of_a_stall(make_track, make_ctx):
+    zone = Zone(ROAD, "road", stalled_alert_s=10)
+    _drive(zone, make_track, make_ctx, [500] * 200)
+    assert [e.kind for e in zone.finish()] == ["zone_exit"]
+
+
+def test_a_stay_can_be_reported_as_well(make_track, make_ctx):
+    zone = Zone(ROAD, "road", dwell_alert_s=5, stalled_alert_s=10)
+    events = _drive(zone, make_track, make_ctx, [*[500] * 200, *[None] * 200])
+    assert [kind for kind, *_ in events] == [
+        "zone_enter", "dwell", "stalled", "stalled_clear", "dwell_clear", "zone_exit",
+    ]  # fmt: skip

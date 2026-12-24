@@ -23,14 +23,16 @@
           <button type="button" id="show-heatmap" aria-pressed="false">Heatmap</button>
         </div>
         <button type="button" id="edit" hidden>Edit lines and zones</button>
-        <p id="edit-hint" hidden>Drag the round handles.</p>
+        <p id="edit-hint" hidden>Drag the white points. The arrow on a line shows which way is "in".</p>
       </div>
 
       <div class="picture">
         <img id="picture" src="/video" alt="Live video with every tracked vehicle marked">
-        <svg id="editor" role="group" hidden aria-label="Lines and zones. Drag the round handles, or focus one and use the arrow keys."></svg>
+        <svg id="editor" role="group" hidden aria-label="Lines and zones. Drag the points, or focus one and use the arrow keys."></svg>
+        <p id="alert" role="alert" hidden></p>
         <p id="notice" role="status" hidden></p>
       </div>
+      <p class="hint" id="heatmap-hint" hidden>The brighter a place, the more time vehicles have spent there.</p>
       <p class="hint" id="credit" hidden>
         A Caltrans camera on 22 March 2025, from the
         <a href="https://www.nes.uni-due.de/wp-content/data/slice/">SLICE dataset</a>
@@ -52,7 +54,7 @@
       </form>
     </section>
 
-    <section class="history" aria-labelledby="history-title">
+    <section class="history" id="history" aria-labelledby="history-title" hidden>
       <h2 id="history-title">Crossings per minute</h2>
       <div id="chart"></div>
       <details>
@@ -64,8 +66,7 @@
       </details>
     </section>
 
-    <aside aria-label="Counts">
-      <p id="alert" role="alert" hidden></p>
+    <aside id="counts" aria-label="Counts" hidden>
       <div id="signs"></div>
 
       <section>
@@ -80,7 +81,7 @@
       <section>
         <h2>Latest</h2>
         <ol id="events"></ol>
-        <p class="hint" id="events-empty">Crossings and zone visits will be listed here.</p>
+        <p class="hint" id="events-empty">Nothing has happened yet.</p>
       </section>
     </aside>
   </main>

@@ -29,7 +29,7 @@ window, in the dashboard, or in a saved video or clip.
 python scripts/bench.py --input sample --model yolo11n.pt yolo11s.pt yolo11m.pt --imgsz 640 960 --frames 75
 ```
 
-| Model | Picture size | YOLO alone | Every frame | Every 2nd | Every 3rd |
+| Model | Image size | YOLO alone | Every frame | Every 2nd | Every 3rd |
 |---|---|---|---|---|---|
 | yolo11n.pt | 640 | 35 ms | 25 fps | 49 fps | 73 fps |
 | yolo11n.pt | 960 | 56 ms | 15 fps | 30 fps | 42 fps |
@@ -39,6 +39,21 @@ python scripts/bench.py --input sample --model yolo11n.pt yolo11s.pt yolo11m.pt 
 | yolo11m.pt | 960 | 351 ms | 3 fps | 5 fps | 7 fps |
 
 "Every 2nd" and "Every 3rd" are `--detect-every 2` and `3`.
+
+### Exported models
+
+This is the processor time YOLO11n needs for one frame of the sample clip, on one core of the
+same kind of server. It is the median of 40 frames.
+
+| Format | Image size | Time |
+|---|---|---|
+| PyTorch (`yolo11n.pt`) | 640x384 | 107 ms |
+| ONNX | 640x640 | 135 ms |
+| ONNX, exported with `dynamic=True` | 640x384 | 81 ms |
+| OpenVINO, exported with `dynamic=True` | 640x384 | 43 ms |
+
+Without `dynamic=True`, a wide image gets gray bars to make it square, and YOLO has to look at
+those, too.
 
 ## Counts
 

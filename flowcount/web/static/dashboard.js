@@ -47,13 +47,14 @@ function show(stats) {
   say("status", statusLine(stats));
   $("status").classList.toggle("bad", ["error", "no signal"].includes(stats.status));
   let notice = NOTICES[stats.status];
-  if (stats.status === "error") notice = `Something went wrong: ${stats.error}`;
+  if (stats.status === "error") notice = stats.error;
   if (stats.status === "finished" && stats.mode === "sample") notice = "The clip has ended. It starts again in a moment.";
   say("notice", notice ?? "");
   $("notice").hidden = !notice || editing();
   $("credit").hidden = stats.mode !== "sample" || editing();
 
   if (!stats.counts) return; // nothing counted yet
+  $("counts").hidden = $("history").hidden = false;
   if (changed("since", stats.since)) alert.time = null; // counted again, so the same times come back
   showEvents(stats.events);
   showSigns(stats.lines, stats.zones);
@@ -62,13 +63,12 @@ function show(stats) {
 }
 
 function statusLine(stats) {
-  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished" }[stats.status] ?? "Needs attention";
+  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished", "no signal": "No signal", error: "Stopped" }[stats.status];
   const speed = stats.fps < 10 ? stats.fps : Math.round(stats.fps);
-  const nth = { 2: "2nd", 3: "3rd" }[stats.detect_every] ?? `${stats.detect_every}th`;
   return (
     (isCamera ? `Counting since ${hourMinute(stats.since)}` : minutes(stats.time) + (stats.duration ? ` of ${minutes(stats.duration)}` : "")) +
     `, ${speed} frames a second` +
-    (stats.detect_every > 1 ? `, looking for vehicles in every ${nth} frame` : "")
+    (stats.detect_every > 1 ? `, YOLO on 1 frame in ${stats.detect_every}` : "")
   );
 }
 
@@ -81,8 +81,16 @@ function changed(what, value) {
   return true;
 }
 
+// Why a zone is red.
+const reasons = {
+  dwell: "Stay too long",
+  stalled: "Vehicle standing still",
+  intrusion: "Person inside",
+  congestion: "Queue",
+};
+
 // Like road signs in the US: green ones for the lines, blue ones for the zones,
-// and red when somebody goes the wrong way or stays too long.
+// and red when somebody goes the wrong way or a zone has something to report.
 function showSigns(lines, zones) {
   const wrongWay = lines.map((line) => line.name === alert.where && Date.now() < alert.until);
   if (!changed("signs", [lines, zones, wrongWay, layout?.lines])) return;
@@ -103,21 +111,21 @@ function showSigns(lines, zones) {
       sign(
         zone.alert ? "alert" : "zone", zone.name,
         html("dl", {}, number(zone.inside, "inside"), number(minutes(Math.round(zone.longest_s)), "longest stay")),
+        zone.alert ? html("p", {}, reasons[zone.alert]) : "",
       ),
     ),
   );
 }
 
-// An arrow like those on road signs, turned to the way traffic moves in the picture.
+// A road-sign arrow that points up, 24 x 24.
+const ARROW = "M12 2 L21 12 L16.5 12 L16.5 22 L7.5 22 L7.5 12 L3 12 Z";
+
+// The same arrow, turned to the way traffic moves in the picture.
 function arrow(degrees) {
   return svg(
     "svg",
     { viewBox: "0 0 24 24", "aria-hidden": "true" },
-    svg("path", {
-      d: "M12 2 L21 12 L16.5 12 L16.5 22 L7.5 22 L7.5 12 L3 12 Z",
-      fill: "currentColor",
-      transform: `rotate(${degrees} 12 12)`,
-    }),
+    svg("path", { d: ARROW, fill: "currentColor", transform: `rotate(${degrees} 12 12)` }),
   );
 }
 
@@ -131,21 +139,21 @@ function inwardAngle(points) {
 const alert = { where: null, until: 0, time: null };
 
 function showEvents(events) {
-  const newest = events.findLast((event) => ["wrong_way", "dwell"].includes(event.kind));
+  const newest = events.findLast((event) => event.alert);
   if (newest && newest.time !== alert.time) {
     const pageJustOpened = alert.time === null && drawn.events === undefined;
     Object.assign(alert, { time: newest.time, where: newest.where });
     if (!pageJustOpened) alert.until = Date.now() + 8000;
     $("alert").textContent = newest.text;
   }
-  $("alert").hidden = Date.now() >= alert.until;
+  $("alert").hidden = Date.now() >= alert.until || editing();
 
   if (!changed("events", events)) return;
   $("events-empty").hidden = events.length > 0;
   $("events").replaceChildren(
     ...events.toReversed().map((event) =>
       html(
-        "li", { class: event.kind },
+        "li", { class: event.alert ? "alert" : null },
         html("time", {}, isCamera ? timeOfDay(event.time) : minutes(event.time)),
         html("span", {}, event.text),
       ),
@@ -179,7 +187,7 @@ function showHistory(history, step, duration) {
     ...history.toReversed().map(([time, ins, outs]) => row(label(time), ins, outs)),
   );
 
-  const [left, top, bottom, height] = [56, 8, 24, 170];
+  const [left, top, bottom, height] = [40, 8, 24, 170];
   const roundUp = (n) => [5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500].find((most) => most >= n) ?? Math.ceil(n / 500) * 500;
   const most = (way) => Math.max(...history.map((h) => h[way]));
   const mostOut = most(2) && roundUp(most(2)); // no room for "out" on a one-way road
@@ -196,20 +204,22 @@ function showHistory(history, step, duration) {
   const first = isCamera ? newest - (slots - 1) * step : 0;
   const slot = (width - left) / slots;
   const x = (time) => left + ((time - first) / step) * slot;
-  const bar = Math.min(24, slot - 2);
 
   const chart = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": $("history-title").textContent });
   for (const [value, way, y] of [[mostIn, "in", top], [mostOut, "out", zero + mostOut * unit]]) {
     if (!value) continue;
     chart.append(svg("line", { class: "grid", x1: left, x2: width, y1: y, y2: y }));
-    if (value * unit > 12) chart.append(svg("text", { x: left - 8, y: y + 4, "text-anchor": "end" }, `${value} ${way}`));
+    if (value * unit < 32) continue; // too low for two lines of text
+    chart.append(
+      svg("text", { x: left - 8, y: y + 4, "text-anchor": "end" }, value),
+      svg("text", { x: left - 8, y: (y + zero) / 2 + 4, "text-anchor": "end" }, way),
+    );
   }
   for (const [time, ins, outs] of history) {
     if (time < first) continue; // from before an outage
-    const start = x(time) + (slot - bar) / 2;
-    if (ins) chart.append(column("in", start, zero - 1, -ins * unit, bar));
-    if (outs) chart.append(column("out", start, zero + 1, outs * unit, bar));
     chart.append(
+      svg("rect", { class: "in", x: x(time) + 1, y: zero - ins * unit, width: slot - 2, height: ins * unit }),
+      svg("rect", { class: "out", x: x(time) + 1, y: zero, width: slot - 2, height: outs * unit }),
       svg("rect", {
         class: "hover", x: x(time), y: top, width: slot, height: height - top - bottom,
         onpointerenter: () => tooltip(x(time) + slot / 2, label(time), ins, outs),
@@ -218,24 +228,11 @@ function showHistory(history, step, duration) {
     );
   }
   chart.append(svg("line", { class: "zero", x1: left, x2: width, y1: zero, y2: zero }));
-  for (const [text, at, anchor] of [
-    [label(first), left, "start"],
-    [label(isCamera ? newest : duration), width, "end"],
-  ]) {
-    chart.append(svg("text", { x: at, y: height - 5, "text-anchor": anchor }, text));
+  const apart = Math.ceil(80 / slot); // a time under every column, or as many as there is room for
+  for (let i = 0; left + i * slot < width - 30; i += apart) {
+    chart.append(svg("text", { x: left + i * slot, y: height - 5 }, label(first + i * step)));
   }
   $("chart").replaceChildren(chart);
-}
-
-// A column with rounded corners at the far end only.
-function column(way, x, zero, length, width) {
-  const radius = Math.min(3, Math.abs(length), width / 2) * Math.sign(length);
-  const side = Math.abs(radius);
-  return svg("path", {
-    class: way,
-    d: `M${x} ${zero} v${length - radius} q0 ${radius} ${side} ${radius}
-        h${width - 2 * side} q${side} 0 ${side} ${-radius} v${radius - length} z`,
-  });
 }
 
 function tooltip(x, time, ins, outs) {
@@ -255,6 +252,7 @@ function showPicture() {
   $("picture").alt = view === "heatmap" && !editing()
     ? "Heatmap: where vehicles spend their time"
     : "Live video with every tracked vehicle marked";
+  $("heatmap-hint").hidden = view !== "heatmap" || editing();
   $("picture").src = fresh(editing() ? "/frame.jpg?clean=true" : view === "live" ? "/video" : "/heatmap.jpg");
   $("show-live").setAttribute("aria-pressed", String(view === "live"));
   $("show-heatmap").setAttribute("aria-pressed", String(view === "heatmap"));
@@ -264,7 +262,12 @@ $("show-heatmap").onclick = () => { view = "heatmap"; showPicture(); };
 setInterval(() => { if (view === "heatmap" && !editing()) showPicture(); }, 2000);
 // There is no picture until the model is loaded, so keep asking.
 let retry;
-$("picture").onerror = () => { clearTimeout(retry); retry = setTimeout(showPicture, 1500); };
+$("picture").onload = () => { $("picture").hidden = false; };
+$("picture").onerror = () => {
+  $("picture").hidden = true; // or the browser shows its own sign for a broken picture
+  clearTimeout(retry);
+  retry = setTimeout(showPicture, 1500);
+};
 
 function connect() {
   const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/stats`);
@@ -294,9 +297,9 @@ async function loadLayout() {
   picture.style.maxWidth = `calc(82vh * ${width / height})`; // a phone video has to fit on the screen
   $("edit").hidden = layout.read_only || editing();
   $("saved-in").textContent = {
-    sample: '"Save" counts the clip again from the beginning. This is a sample, so changes last until you restart FlowCount.',
-    video: `"Save" writes ${layout.saved_in} and counts the video again from the beginning.`,
-    camera: `"Save" writes ${layout.saved_in}. Whatever you don't move keeps its count. Swapping in and out starts a line at zero.`,
+    sample: 'Saving counts the clip again from the beginning. This is a sample, so changes last until you restart FlowCount.',
+    video: `Saving writes ${layout.saved_in} and counts the video again from the beginning.`,
+    camera: `Saving writes ${layout.saved_in}. Whatever you don't move keeps its count. Swapping in and out starts a line at zero.`,
   }[layout.mode];
 }
 
@@ -339,11 +342,11 @@ function addToEditor(kind, item, group) {
   const [width, height] = draft.frame;
   const px = width / (editor.clientWidth || width); // one screen pixel, in picture units
   const shape = svg("polygon", { class: `shape ${kind}` });
-  const inward = svg("polygon", { class: "arrow" });
-  const tag = svg("text", { class: "tag", "font-size": 18 * px, "stroke-width": 5 * px });
+  const inward = svg("path", { class: "arrow", d: kind === "line" ? ARROW : "" });
+  const tag = svg("text", { class: "tag", "font-size": 16 * px, "stroke-width": 4 * px, "text-anchor": "middle" });
   const handles = item.points.map((point, i) => {
     const handle = svg("circle", {
-      class: "handle", r: 12 * px, tabindex: 0, role: "button",
+      class: "handle", r: 7 * px, tabindex: 0, role: "button",
       onpointerdown: (event) => handle.setPointerCapture(event.pointerId),
       onpointermove: (event) => {
         if (!handle.hasPointerCapture(event.pointerId)) return;
@@ -374,18 +377,18 @@ function addToEditor(kind, item, group) {
       handle.setAttribute("aria-label", `${item.name}, point ${i + 1}`);
     });
     tag.textContent = item.name;
-    const [x, y] = item.points[0];
-    tag.setAttribute("x", Math.min(x + 18 * px, width - 90 * px));
-    tag.setAttribute("y", Math.max(y - 14 * px, 22 * px));
-    if (kind === "line") {
-      const [a, b] = item.points;
-      const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-      const [ux, uy] = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-      const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const size = 14 * px;
-      inward.setAttribute("points", [
-        [mx + ux * size, my + uy * size], [mx - uy * size * 1.6, my + ux * size * 1.6], [mx - ux * size, my - uy * size],
-      ].join(" "));
+    const middle = [0, 1].map((axis) => item.points.reduce((sum, point) => sum + point[axis], 0) / item.points.length);
+    if (kind === "zone") {
+      tag.setAttribute("x", middle[0]);
+      tag.setAttribute("y", middle[1] + 5 * px);
+    } else {
+      const [x, y] = item.points[0];
+      const onTheRight = x > width / 2;
+      tag.setAttribute("x", x + (onTheRight ? -12 : 12) * px);
+      tag.setAttribute("y", Math.max(y - 10 * px, 18 * px));
+      tag.setAttribute("text-anchor", onTheRight ? "end" : "start");
+      // The arrow stands on the middle of the line.
+      inward.setAttribute("transform", `translate(${middle.join(" ")}) rotate(${inwardAngle(item.points)}) scale(${px}) translate(-12 -24)`);
     }
   }
 
@@ -402,7 +405,7 @@ function addToEditor(kind, item, group) {
   };
   const field = (label, input) => html("label", {}, label, input);
   const settings = [
-    field("Name", html("input", { value: item.name, maxlength: 40, required: "", oninput: (e) => { item.name = e.target.value; place(); } })),
+    field(kind === "line" ? "Line name" : "Zone name", html("input", { value: item.name, maxlength: 40, required: "", oninput: (e) => { item.name = e.target.value; place(); } })),
   ];
   if (kind === "line") {
     const choices = [["", "Both ways"], ["in", "In only"], ["out", "Out only"]].map(([value, text]) =>
@@ -412,15 +415,20 @@ function addToEditor(kind, item, group) {
       html("button", { type: "button", onclick: redraw(() => item.points.reverse()) }, "Swap in and out"),
     );
   } else {
-    settings.push(
-      field("Alert after a stay of (seconds)", html("input", {
-        type: "number", min: 0.1, step: "any", placeholder: "never", value: item.dwell ?? "",
-        oninput: (e) => { item.dwell = e.target.value ? Number(e.target.value) : null; },
-      })),
-      html("button", { type: "button", onclick: redraw(() => addCorner(item.points)) }, "Add corner"),
-    );
+    settings.push(html("button", { type: "button", onclick: redraw(() => addCorner(item.points)) }, "Add corner"));
   }
   settings.push(html("button", { type: "button", class: "quiet", onclick: redraw(() => group.splice(group.indexOf(item), 1)) }, "Remove"));
+  if (kind === "zone") {
+    const seconds = (label, alert) =>
+      field(label, html("input", {
+        type: "number", min: 0.1, step: "any", placeholder: "never", value: item[alert] ?? "",
+        oninput: (e) => { item[alert] = e.target.value ? Number(e.target.value) : null; },
+      }));
+    settings.push(html(
+      "fieldset", {}, html("legend", {}, "Seconds until an alert"),
+      seconds("Any stay", "dwell"), seconds("Vehicle standing still", "stalled"), seconds("Person inside", "intrusion"),
+    ));
+  }
   $("items").append(html("li", { class: kind }, ...settings));
 }
 

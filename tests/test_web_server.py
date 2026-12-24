@@ -134,20 +134,26 @@ def test_all_numbers_agree(engine, client):
     assert sum(column[1] for column in stats["history"]) == 69
     assert [column[0] for column in stats["history"]] == list(range(0, 45, 5))  # every 5 seconds
     (shoulder,) = stats["zones"]
-    assert (shoulder["inside"], shoulder["alert"]) == (1, True)  # as the last picture says
+    assert (shoulder["inside"], shoulder["alert"]) == (1, "stalled")  # as the last picture says
 
 
 def test_a_vehicle_that_stays_too_long_is_reported(camera):
     bay = ZoneSpec("bay", ((0, 0), (320, 0), (320, 240), (0, 240)), dwell=2)
     camera.layout = Layout((320, 240), zones=[bay])
-    parked = Detection([100, 100, 160, 140], "truck", 0.9)
-    camera.detector = SimpleNamespace(detect=lambda frame: [parked])
+    in_view = [Detection([100, 100, 160, 140], "truck", 0.9)]
+    camera.detector = SimpleNamespace(detect=lambda frame: list(in_view))
     tick(camera, 60)  # 2.4 seconds
     stats = camera.stats()
     (zone,) = stats["zones"]
-    assert (zone["name"], zone["inside"], zone["alert"]) == ("bay", 1, True)
+    assert (zone["name"], zone["inside"], zone["alert"]) == ("bay", 1, "dwell")
     assert 2 < zone["longest_s"] < 2.5
-    assert stats["events"][-1]["text"] == "truck 1 has been in bay for 2 s"
+    newest = stats["events"][-1]
+    assert (newest["text"], newest["alert"]) == ("truck 1 has been in bay for 2 s", True)
+
+    in_view.clear()
+    tick(camera, 100)
+    newest = camera.stats()["events"][-1]
+    assert (newest["text"], newest["alert"]) == ("truck 1 left bay after 2 s", False)
 
 
 def test_the_sample_starts_over_from_zero(road_video, blob_detector, monkeypatch):

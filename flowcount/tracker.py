@@ -1,25 +1,12 @@
 """Follows every vehicle from frame to frame and gives it a number.
 
-A vehicle being followed is called a track. For every track this predicts where
-its box should be in the next frame, then pairs the predictions with YOLO's new
-boxes so that they overlap as much as possible in total. That is the idea of
-SORT (Bewley et al., 2016). As in ByteTrack (Zhang et al., 2022) it happens in
-two rounds: first the boxes YOLO is sure of, then the unsure ones, which are
-often vehicles half hidden behind something. Only a sure box starts a new track.
+A vehicle being followed is called a track. The tracker predicts where the box of each track
+should be in the next frame, then pairs the predictions with YOLO's new boxes so that they
+overlap as much as possible in total (SORT, Bewley et al., 2016). It does this in two rounds,
+as in ByteTrack (Zhang et al., 2022): first the boxes with a high confidence, then the others.
+Only a box with a high confidence starts a new track.
 
-Four rules keep one vehicle from getting two numbers:
-
-* YOLO may call a vehicle a car in one frame and a truck in the next. Classes in
-  ``lookalikes`` count as one kind when matching. The label shown is the one
-  YOLO has been surest of in total.
-* When YOLO draws two boxes on one vehicle, one as a car and one as a truck,
-  only the surer box is used.
-* YOLO boxes the person on a bicycle or motorcycle separately. The two become one
-  box around both, with the name of the bike. If it overlooks one of them for a
-  moment, the other still belongs to the same track.
-* A vehicle seen only once has no known speed yet, so its box is grown for the
-  second match. Otherwise the new box of a fast car doesn't overlap the old one, and the
-  car gets a second number.
+docs/DESIGN.md explains how one vehicle is kept from getting two numbers.
 
 Example:
     detector, tracker = ObjectDetector(), Tracker()
@@ -30,6 +17,7 @@ Example:
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -37,37 +25,31 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .boxes import grow, overlap, overlaps, share_inside
+from .boxes import grow, iou, iou_matrix, share_of_smaller
 from .detector import Detection
 from .motion import BoxMotion
+from .riders import BIKES, BikeWithRider, join_riders
 
-# COCO classes YOLO mixes up from one frame to the next.
+# YOLO often mixes these up from one frame to the next.
 LOOKALIKES = ("car", "truck", "bus")
 
-# Two lookalike boxes that overlap more than this are one vehicle boxed twice.
+# Two boxes of lookalikes that overlap more than this are one vehicle.
 DOUBLE_BOX_IOU = 0.7
 
-# What people ride. YOLO mixes these two up as well.
-BIKES = ("bicycle", "motorcycle")
-
-# How far below the bike's box a rider's feet may be, as a fraction of its height.
-# Anybody with their feet lower than that is standing in front of it.
-FEET_BELOW_BIKE = 0.1
-
-# A bike is parked if nobody was on it this many detections ago, and it was in the same
-# place, to within a tenth of its size. People near it are only walking past.
-PARKED_AFTER = 30
-
-# When YOLO sees only the rider or only the bike, that box is much smaller than the one
-# around both. It belongs to them if this much of it lies inside.
-RIDER_INSIDE = 0.7
-
-# How far to grow a box on every side while its track has no speed yet: this fraction
-# of its size, for every frame since YOLO last looked.
+# How far to grow a box on every side while its track has no speed yet: this fraction of its
+# size, for every frame since YOLO last ran. Without it, a fast car's second box doesn't
+# overlap its first one, above all with --detect-every.
 NEWBORN_GROW = 0.3
 
-# Detected centers kept per track: for drawing trails, and for a line to see where a
-# vehicle came from.
+# If YOLO finds only the rider or only the bike, that box belongs to the track of both when
+# this much of it lies inside.
+RIDER_INSIDE = 0.7
+
+# A bike is parked if nobody was on it this many detections ago, and it was in the same place,
+# to within a tenth of its size.
+PARKED_AFTER = 30
+
+# Positions kept per track, to draw its path and to see where it came from.
 HISTORY_LENGTH = 60
 
 
@@ -83,9 +65,8 @@ class Track:
     hits: int  # detections so far, not necessarily in a row
     time_since_update: int  # frames since the last detection; above 0 the box is a prediction
     velocity: tuple[float, float] = (0.0, 0.0)  # pixels per frame
-    history: list[tuple[float, float]] = field(
-        default_factory=list
-    )  # detected centers, oldest first
+    # Centers of its detected boxes, oldest first.
+    history: list[tuple[float, float]] = field(default_factory=list)
     class_id: int = -1
 
     def __repr__(self):
@@ -96,49 +77,34 @@ class Track:
 
     def get_speed(self) -> float:
         """Speed in pixels per frame."""
-        return float(np.hypot(*self.velocity))
+        return math.hypot(*self.velocity)
 
     def get_center(self) -> tuple[float, float]:
         x1, y1, x2, y2 = self.bbox
         return ((x1 + x2) / 2, (y1 + y2) / 2)
 
 
-class _Rider(Detection):
-    """A bike and the person on it, as one."""
-
-    def __init__(self, bike: Detection, person: Detection):
-        (x1, y1, x2, y2), (left, top, right, bottom) = bike.bbox, person.bbox
-        around_both = [min(x1, left), min(y1, top), max(x2, right), max(y2, bottom)]
-        surer = max(bike.confidence, person.confidence)
-        super().__init__(around_both, bike.class_label, surer, bike.class_id)
-
-    @staticmethod
-    def fits(person: Detection, bike: Detection) -> bool:
-        """Is this person on this bike, going by where the two boxes are?"""
-        (x1, y1, x2, y2), (left, top, right, bottom) = bike.bbox, person.bbox
-        feet_are_on_it = y1 <= bottom <= y2 + FEET_BELOW_BIKE * (y2 - y1)
-        return x1 <= (left + right) / 2 <= x2 and top <= y1 and feet_are_on_it
-
-
 class _Followed:
-    """One object the tracker is following."""
+    """The tracker's own notes about one vehicle."""
 
     def __init__(self, track_id: int, det: Detection):
         self.id = track_id
         self.motion = BoxMotion(det.bbox)
-        self.hits = 1  # the first detection counts: min_hits == detections needed
+        self.hits = 1
         self.age = 0
         self.time_since_update = 0  # frames since the last detection
-        self.misses = 0  # how often YOLO has looked since then
+        self.misses = 0  # how often YOLO has run since then
         self.confidence = det.confidence
+        # (class name, class id) -> confidence of all its detections added up
         self.votes: defaultdict[tuple[str, int], float] = defaultdict(float)
         self.history: list[tuple[float, float]] = []
         self._note(det)
 
     def _note(self, det: Detection) -> None:
-        if isinstance(det, _Rider):  # what looked like a person until now is on a bike
-            for name in [name for name in self.votes if name[0] == "person"]:
-                del self.votes[name]
+        if isinstance(det, BikeWithRider):  # so it never was only a person
+            self.votes = defaultdict(
+                float, {name: v for name, v in self.votes.items() if name[0] != "person"}
+            )
         self.votes[det.class_label, det.class_id] += det.confidence
         x1, y1, x2, y2 = det.bbox
         self.history = [*self.history, ((x1 + x2) / 2, (y1 + y2) / 2)][-HISTORY_LENGTH:]
@@ -156,33 +122,28 @@ class _Followed:
         self.confidence = det.confidence
         self._note(det)
 
-    def is_part_of(self, det: Detection) -> bool:
-        """Is one of the two a bike with its rider, and the other only one of them?"""
-        names = {self.label[0], det.class_label}
-        if names == {"person"} or not names <= {"person", *BIKES}:
-            return False
-        mine, theirs = self.motion.bbox, det.bbox
-        return max(share_inside(mine, theirs), share_inside(theirs, mine)) >= RIDER_INSIDE
-
-    def update_from_part(self, det: Detection) -> None:
-        """If YOLO saw only the rider, take both to be where they were expected."""
-        if det.class_label == "person":
-            self.motion.rate[2:] = 0  # they keep their size, as in miss()
-            det = Detection(self.motion.bbox, self.label[0], det.confidence, self.label[1])
-        self.update(det)
-
     def miss(self) -> None:
-        """YOLO did not see it: it is probably behind something.
-
-        On the way there it looked narrower and narrower. It isn't really
-        shrinking, so from here on expect it to keep its size.
-        """
+        """YOLO didn't find it. It is probably occluded, so expect it to keep its size."""
         self.misses += 1
         self.motion.rate[2:] = 0
 
+    def is_part_of(self, det: Detection) -> bool:
+        """True if one is a bike with its rider, and the other only the bike or the rider."""
+        names = {self.label[0], det.class_label}
+        if names == {"person"} or not names <= {"person", *BIKES}:
+            return False
+        return share_of_smaller(self.motion.bbox, det.bbox) >= RIDER_INSIDE
+
+    def update_from_part(self, det: Detection) -> None:
+        """If YOLO found only the rider, take both to be where they were expected."""
+        if det.class_label == "person":
+            self.motion.rate[2:] = 0
+            det = Detection(self.motion.bbox, self.label[0], det.confidence, self.label[1])
+        self.update(det)
+
     @property
     def label(self) -> tuple[str, int]:
-        """(class name, class id) YOLO has been most sure of over this track's life."""
+        """The (class name, class id) with the highest total confidence so far."""
         return max(self.votes, key=self.votes.__getitem__)
 
     def as_track(self) -> Track:
@@ -218,16 +179,15 @@ class Tracker:
         """
         Args:
             max_age: Forget a vehicle after this many frames without a detection.
-            min_hits: Detections needed before a new track is trusted and shown.
-            iou_threshold: Minimum overlap for a box to belong to a track.
-            class_aware: Never match a box to a track of another kind, so a
-                person can't take over a car's id.
+            min_hits: Detections needed before a new track is shown.
+            iou_threshold: IOU needed between a box and the prediction for a track.
+            class_aware: Never match a box to a track of another kind, so that a
+                person can't take over a car's number.
             track_high_thresh: Confidence a box needs to start a new track.
             track_low_thresh: Boxes between this and ``track_high_thresh`` can
-                only keep an existing track going, never start one.
-            output_coast: Keep showing a trusted track at its predicted position
-                for this many missed detections, so that it doesn't blink when
-                YOLO overlooks it once.
+                only continue a track.
+            output_coast: Keep showing a track at its predicted position for this
+                many missed detections, so that it doesn't blink.
             lookalikes: Classes that count as one kind of object.
         """
         self.max_age = max_age
@@ -245,45 +205,43 @@ class Tracker:
     def update(self, detections: list[Detection]) -> list[Track]:
         """Move on one frame, with YOLO's boxes for it. Returns the tracks to show."""
         self._predict()
-        frames, self._skipped = self._skipped + 1, 0
+        frames = self._skipped + 1  # since YOLO last ran
+        self._skipped = 0
 
-        detections = self._one_box_each(detections)
-        sure = [d for d in detections if d.confidence >= self.track_high_thresh]
-        unsure = [
+        detections = self._drop_double_boxes(join_riders(detections, self._is_parked))
+        high = [d for d in detections if d.confidence >= self.track_high_thresh]
+        low = [
             d for d in detections if self.track_low_thresh <= d.confidence < self.track_high_thresh
         ]
+        new, waiting = self._match(high, self.followed, frames)
+        _, missed = self._match(low, waiting, frames)
 
-        # Round 1: the sure boxes and every track. Round 2: the unsure boxes
-        # and the tracks that are still without one.
-        new, waiting = self._match(sure, self.followed, frames)
-        _, hidden = self._match(unsure, waiting, frames)
         for det in new:
-            rider = next((t for t in hidden if t.time_since_update and t.is_part_of(det)), None)
-            if rider:
-                rider.update_from_part(det)
+            of = next((t for t in missed if t.time_since_update and t.is_part_of(det)), None)
+            if of:
+                of.update_from_part(det)
             else:
                 self.followed.append(_Followed(self._next_id, det))
                 self._next_id += 1
-        for track in hidden:
+        for track in missed:
             if track.time_since_update:
                 track.miss()
 
-        # Forget what nobody has seen for too long.
+        # Forget vehicles that haven't been detected for too long.
         self.followed = [t for t in self.followed if t.time_since_update <= self.max_age]
         return self._in_view()
 
     def predict_only(self) -> list[Track]:
-        """Move on one frame that YOLO doesn't look at. Returns the tracks to show."""
+        """Move on one frame without running YOLO on it. Returns the tracks to show."""
         self._predict()
         self._skipped += 1
         return self._in_view()
 
     def _predict(self) -> None:
-        for obj in self.followed:
-            obj.predict()
+        for track in self.followed:
+            track.predict()
 
     def _in_view(self) -> list[Track]:
-        """The tracks that are trusted and not hidden for too long."""
         return [
             t.as_track()
             for t in self.followed
@@ -291,78 +249,77 @@ class Tracker:
         ]
 
     def _kind(self, label: str) -> str:
-        """What a class counts as when matching: things YOLO mixes up share one kind."""
+        """Classes that YOLO mixes up are one kind, and only boxes of one kind are matched."""
         if label in self.lookalikes:
             return "lookalike"
-        # From far away it often sees only the person on a bike.
+        # From far away it often finds only the person on a bike.
         return "person or bike" if label == "person" or label in BIKES else label
 
-    def _one_box_each(self, detections: list[Detection]) -> list[Detection]:
-        """Where YOLO drew several boxes on one vehicle, make it one."""
-        people = [d for d in detections if d.class_label == "person"]
-        bikes = [d for d in detections if d.class_label in BIKES and not self._is_parked(d)]
-        single: list[Detection] = []
-        for det in detections:
-            if det in bikes:
-                rider = next((person for person in people if _Rider.fits(person, det)), None)
-                single.append(_Rider(det, rider) if rider else det)
-            elif not (det.class_label == "person" and any(_Rider.fits(det, b) for b in bikes)):
-                single.append(det)
+    def _look_alike(self, a: Detection, b: Detection) -> bool:
+        return any({a.class_label, b.class_label} <= set(g) for g in (self.lookalikes, BIKES))
 
-        # Of two boxes for the same vehicle, say one as a car and one as a truck, keep the surer.
+    def _drop_double_boxes(self, detections: list[Detection]) -> list[Detection]:
+        """If two boxes are on one vehicle, say as a car and a truck, keep the more confident."""
         kept: list[Detection] = []
-        for det in sorted(single, key=lambda d: -d.confidence):
-            alike = next((g for g in (self.lookalikes, BIKES) if det.class_label in g), ())
+        for det in sorted(detections, key=lambda d: -d.confidence):
             if not any(
-                other.class_label in alike and overlap(det.bbox, other.bbox) > DOUBLE_BOX_IOU
+                self._look_alike(det, other) and iou(det.bbox, other.bbox) > DOUBLE_BOX_IOU
                 for other in kept
             ):
                 kept.append(det)
         return kept
 
     def _is_parked(self, bike: Detection) -> bool:
-        """Has it been standing here for a while with nobody on it?"""
+        """True if this bike has been standing here with nobody on it.
+
+        A track follows the box around the bike and its rider, so the middle of its box is
+        higher while somebody is on it.
+        """
         x1, y1, x2, y2 = bike.bbox
-        # With somebody on it, the middle of the box was higher.
-        middle, near = np.array([x1 + x2, y1 + y2]) / 2, 0.1 * min(x2 - x1, y2 - y1)
+        near = 0.1 * min(x2 - x1, y2 - y1)
+
+        def is_here(center: tuple[float, float]) -> bool:
+            return math.dist(center, ((x1 + x2) / 2, (y1 + y2) / 2)) < near
+
         return any(
-            obj.label[0] in BIKES
-            and len(obj.history) >= PARKED_AFTER
-            and all(np.hypot(*(middle - obj.history[i])) < near for i in (-PARKED_AFTER, -1))
-            for obj in self.followed
+            track.label[0] in BIKES
+            and len(track.history) >= PARKED_AFTER
+            and is_here(track.history[-PARKED_AFTER])
+            and is_here(track.history[-1])
+            for track in self.followed
         )
 
     def _match(
         self, detections: list[Detection], tracks: list[_Followed], frames: int
     ) -> tuple[list[Detection], list[_Followed]]:
-        """Give the tracks their new boxes, so that they overlap most in total.
+        """Give the tracks their new boxes, so that the total IOU is as high as possible.
 
-        ``frames`` is how many went by since YOLO last looked. Returns the
-        detections and the tracks that are left over.
+        ``frames`` is how many have passed since YOLO last ran. Returns the detections and
+        the tracks that are left over.
         """
         if not detections or not tracks:
             return list(detections), list(tracks)
 
         boxes = np.array([d.bbox for d in detections], dtype=float)
-        states = np.array([t.motion.bbox for t in tracks])
-        scores = overlaps(boxes, states)
+        predicted = np.array([t.motion.bbox for t in tracks])
+        scores = iou_matrix(boxes, predicted)
 
         newborn = np.array([t.hits == 1 for t in tracks])
         if newborn.any():
             by = NEWBORN_GROW * frames
-            scores[:, newborn] = overlaps(grow(boxes, by), grow(states[newborn], by))
+            scores[:, newborn] = iou_matrix(grow(boxes, by), grow(predicted[newborn], by))
         if self.class_aware:
-            wanted = np.array([self._kind(d.class_label) for d in detections])
-            have = np.array([self._kind(t.label[0]) for t in tracks])
-            scores[wanted[:, None] != have[None, :]] = 0.0  # never matched across kinds
+            found = np.array([self._kind(d.class_label) for d in detections])
+            known = np.array([self._kind(t.label[0]) for t in tracks])
+            scores[found[:, None] != known[None, :]] = 0.0
 
-        used, found = set(), set()
+        used_detections, used_tracks = set(), set()
         for d, t in zip(*linear_sum_assignment(-scores), strict=True):
             if scores[d, t] >= self.iou_threshold:
                 tracks[t].update(detections[d])
-                used.add(d)
-                found.add(t)
+                used_detections.add(d)
+                used_tracks.add(t)
         return (
-            [det for d, det in enumerate(detections) if d not in used],
-            [track for t, track in enumerate(tracks) if t not in found],
+            [det for d, det in enumerate(detections) if d not in used_detections],
+            [track for t, track in enumerate(tracks) if t not in used_tracks],
         )

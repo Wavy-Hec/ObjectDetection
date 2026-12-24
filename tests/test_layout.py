@@ -11,6 +11,7 @@ GOOD = {
     "lines": [{"name": "north", "points": [[640, 0], [640, 720]], "expect": "in"}],
     "zones": [{"name": "stop", "points": [[0, 0], [100, 0], [100, 100]], "dwell": 10}],
 }
+ALL_ALERTS = {"dwell": 60, "stalled": 10, "intrusion": 1.5}
 
 
 def test_reads_lines_and_zones():
@@ -65,6 +66,8 @@ def test_points_follow_the_video_size():
         ({"lines": [{"points": [[0, 800], [1280, 800]]}]}, "line1 is outside the 1280x720 frame"),
         ({"zones": [{"points": [[1, 2], [3, 4]]}]}, "zone1 needs at least 3 points, got 2"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": -1}]}, "dwell"),
+        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "stalled": True}]}, "zone1: stalled"),
+        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "people": 5}]}, "no setting 'people'"),
         ({"lines": "north"}, "lines should be a list"),
         ({"lines": [{"name": "a", "points": [[0, 0], [9, 9]]}] * 2}, "two lines are called 'a'"),
         (
@@ -123,6 +126,15 @@ def test_what_has_not_moved_keeps_its_count_when_the_layout_is_edited():
     )
     assert (kept_zone.name, kept_zone.visits, kept_zone.dwell_alert_s) == ("longer", 3, 60)
     assert (new_line.total_in, new_zone.visits) == (0, 0)
+
+
+def test_a_zone_can_have_every_alert(tmp_path):
+    zone = {**GOOD["zones"][0], **ALL_ALERTS}
+    Layout.from_dict({**GOOD, "zones": [zone]}).save(tmp_path / "stop.yaml")
+    bigger = Layout.load(tmp_path / "stop.yaml").scaled_to(3840, 2160)
+    assert {name: getattr(bigger.zones[0], name) for name in ALL_ALERTS} == ALL_ALERTS
+    counter = bigger.analyzers()[0]
+    assert {name: getattr(counter, f"{name}_alert_s") for name in ALL_ALERTS} == ALL_ALERTS
 
 
 def test_scaling_keeps_directions_and_dwell_times():

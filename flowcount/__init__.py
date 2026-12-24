@@ -24,7 +24,7 @@ from .tracker import Track, Tracker
 from .video_source import VideoSource, VideoSourceError, create_video_source
 from .video_writer import VideoWriter
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
     "AnalyticsManager",

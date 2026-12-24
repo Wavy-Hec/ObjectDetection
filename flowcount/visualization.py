@@ -91,13 +91,6 @@ class Canvas:
         h, w = _plate(text, max(11, self._px(size)), WHITE, INK).shape[:2]
         return w, h
 
-    def _tint(self, box: Box, color: tuple, strength: float) -> None:
-        x1, y1, x2, y2 = (max(0, v) for v in box)  # a negative start would wrap around
-        area = self.frame[y1:y2, x1:x2]
-        if area.size:
-            solid = np.full_like(area, color)
-            area[:] = cv2.addWeighted(area, 1 - strength, solid, strength, 0)
-
     def boxes(
         self,
         tracks: Sequence[Track],
@@ -115,9 +108,7 @@ class Canvas:
             x1, y1, x2, y2 = (round(v) for v in track.bbox)
             mark = (marks or {}).get(track.id)
             color = {None: WHITE, "counted": YELLOW, "wrong_way": RED}[mark]
-            if mark:
-                self._tint((x1, y1, x2, y2), color, 0.25)
-            cv2.rectangle(self.frame, (x1, y1), (x2, y2), color, self._px(2.5 if mark else 1.4))
+            cv2.rectangle(self.frame, (x1, y1), (x2, y2), color, self._px(3 if mark else 1.4))
 
     def names(
         self,
@@ -170,7 +161,7 @@ class Canvas:
         """A counting line. Its label has the counts, with an arrow for each way."""
         color = RED if alert else YELLOW
         ends = [(round(x), round(y)) for x, y in (p1, p2)]
-        for stroke, width in ((INK, self._px(4.5)), (color, self._px(3))):  # a dark edge
+        for stroke, width in ((INK, self._px(5)), (color, self._px(3))):  # a dark edge
             cv2.line(self.frame, ends[0], ends[1], stroke, width, cv2.LINE_AA)
 
         inward = inward_angle(p1, p2)

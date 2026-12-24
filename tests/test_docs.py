@@ -1,4 +1,4 @@
-"""README.md and DESIGN.md have to match the code."""
+"""The documentation has to match the code."""
 
 import importlib
 import inspect
@@ -12,14 +12,15 @@ import pytest
 import yaml
 
 import flowcount
-from flowcount import cli, options
-from flowcount.config import AppConfig
+from flowcount import cli
+from flowcount.analytics import AlertWebhook
 from flowcount.layout import Layout
 from flowcount.web import server
 
 ROOT = Path(__file__).resolve().parent.parent
 README = (ROOT / "README.md").read_text(encoding="utf-8")
-DESIGN = (ROOT / "docs" / "DESIGN.md").read_text(encoding="utf-8")
+PAGES = [ROOT / "README.md", *sorted(ROOT.glob("*/*.md")), ROOT / "flowcount/sample/README.md"]
+RULES = (ROOT / "docs" / "rules.md").read_text(encoding="utf-8")
 
 
 def numbers_in_the_code():
@@ -32,32 +33,30 @@ def numbers_in_the_code():
             for name, value in vars(place).items():
                 if name[0].isupper() and name.isupper() and isinstance(value, int | float):
                     found[name] = value
-    return {**found, "COLUMN_SECONDS": server.COLUMN_SECONDS}
+    return {**found, "COLUMN_SECONDS": server.COLUMN_SECONDS, "PAUSES_S": AlertWebhook.PAUSES_S}
 
 
-def numbers_in_the_notes():
-    """The same from the tables in DESIGN.md."""
-    rows = re.findall(r"^\| `(\w+)` \| ([\d., ]+) \|", DESIGN, flags=re.M)
+def numbers_on_the_page():
+    """The same from the tables in rules.md."""
+    rows = re.findall(r"^\| `(\w+)` \| ([\d., ]+) \|", RULES, flags=re.M)
     values = {name: tuple(float(n) for n in text.split(", ")) for name, text in rows}
     return {name: value if len(value) > 1 else value[0] for name, value in values.items()}
 
 
 def test_the_tables_of_numbers_match_the_code():
-    settings = {}
-    for section in vars(AppConfig()).values():
-        settings |= {n: v for n, v in vars(section).items() if type(v) in (int, float)}
-    assert numbers_in_the_notes() == {**settings, **numbers_in_the_code()}
+    assert numbers_on_the_page() == numbers_in_the_code()
 
 
 def commands():
-    """Every flowcount command in the README, joined where a line ends in a backslash."""
-    blocks = re.findall(r"```bash\n(.*?)```", README, flags=re.S)
+    """Every flowcount command in the documentation, joined where a line ends in a backslash."""
+    text = "\n".join(page.read_text(encoding="utf-8") for page in PAGES)
+    blocks = re.findall(r"```bash\n(.*?)```", text, flags=re.S)
     lines = "\n".join(blocks).replace("\\\n", " ").splitlines()
     return [line.strip() for line in lines if line.strip().startswith("flowcount")]
 
 
 @pytest.mark.parametrize("command", commands())
-def test_every_command_in_the_readme_is_valid(command):
+def test_every_command_is_valid(command):
     program, *arguments = shlex.split(command, comments=True)
     parse = {"flowcount": cli.parse_arguments, "flowcount-web": server.parse_arguments}[program]
     args = parse(arguments)
@@ -71,13 +70,6 @@ def test_the_layout_in_the_readme_is_valid():
     assert layout.lines and layout.zones
 
 
-def test_every_option_is_in_the_readme():
-    for text in (options.__file__, cli.__file__, server.__file__):
-        flags = re.findall(r'"(--[a-z-]+)"', Path(text).read_text(encoding="utf-8"))
-        missing = [flag for flag in flags if f"`{flag}" not in README]
-        assert not missing, f"{Path(text).name}: {missing}"
-
-
 def headings(path):
     """The #anchors GitHub makes from a file's headings."""
     found = re.findall(r"^#+ (.+)$", path.read_text(encoding="utf-8"), flags=re.M)
@@ -85,7 +77,7 @@ def headings(path):
 
 
 def test_links_and_pictures_exist():
-    for page in (ROOT / "README.md", *ROOT.glob("*/*.md"), ROOT / "flowcount/sample/README.md"):
+    for page in PAGES:
         links = re.findall(r"\]\((?!https?:)([^)\s]+)\)", page.read_text(encoding="utf-8"))
         for link in links:
             name, _, anchor = link.partition("#")

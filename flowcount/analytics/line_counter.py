@@ -1,9 +1,8 @@
-"""Counting lines: how many vehicles went across, each way.
+"""Counting lines: how many vehicles crossed, in each direction.
 
-A vehicle is counted when the middle of its box has clearly left the line behind.
-A box moves by a pixel or two even when the vehicle stands still. Without a margin,
-a bus waiting on the line would be counted in and out again for as long as it waits.
-For the same reason a vehicle is only counted again after it has left the line behind.
+A vehicle is counted when the middle of its box is past the line by LINE_MARGIN. Boxes jitter
+by a pixel or two, so without a margin a vehicle waiting on the line would be counted again
+and again. It can be counted once more after it has moved away.
 """
 
 from __future__ import annotations
@@ -16,8 +15,7 @@ from ..boxes import is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, orient, segments_intersect
 
-# How far past the line a vehicle's center must be before it counts, as a
-# fraction of its box's shorter side.
+# How far past the line the middle of a box must be, as a fraction of the box's shorter side.
 LINE_MARGIN = 0.1
 
 
@@ -60,7 +58,7 @@ class LineCrossingCounter(Analyzer):
         # counts[direction][class_label] = n
         self.counts: dict[str, dict[str, int]] = {"in": defaultdict(int), "out": defaultdict(int)}
         self.wrong_way = 0
-        # track_id -> (center, side) when first seen, then whenever it is clear of the line
+        # track_id -> (center, side) when it was first seen, then whenever it is past the margin
         self._last_clear: dict[int, tuple[Point, str]] = {}
         self._last_seen: dict[int, int] = {}  # track_id -> frame_index
         self._counted: dict[int, list[float]] = {}  # track_id -> its box when it was counted
@@ -91,32 +89,9 @@ class LineCrossingCounter(Analyzer):
             if self.classes and track.class_label not in self.classes:
                 continue
             self._last_seen[track.id] = ctx.frame_index
-            center = track.get_center()
-            distance = self.signed_distance(center)
-            side = "in" if distance > 0 else "out"
-            before = self._last_clear.get(track.id)
-            if before is None:
-                # First sighting: note its side even if it is close to the line,
-                # or a vehicle first picked up right beside it is never counted.
-                origin = self._where_it_came_from(track, ctx)
-                offset = self.signed_distance(origin)
-                if offset == 0:
-                    continue
-                before = (origin, "in" if offset > 0 else "out")
-                self._last_clear[track.id] = before
-            if counted_at := self._counted.get(track.id):
-                if abs(distance) >= self._reach(track) and is_elsewhere(track.bbox, counted_at):
-                    del self._counted[track.id]  # it has left the line behind, and may come back
-                elif side != before[1]:
-                    continue  # it still stands there, and something hides a part of it
-            if abs(distance) < LINE_MARGIN * box_size(track):
-                continue  # on the line: wait until it is clearly on one side
-            self._last_clear[track.id] = (center, side)
-            if before[1] == side:
+            side = self._crossed_to(track, ctx)
+            if side is None:
                 continue
-            if not segments_intersect(before[0], center, self.p1, self.p2):
-                continue  # changed sides by driving around the end of the line
-
             self._counted[track.id] = track.bbox
             self.counts[side][track.class_label] += 1
             events.append(self._event("line_cross", track, side, ctx))
@@ -132,8 +107,43 @@ class LineCrossingCounter(Analyzer):
                 self._counted.pop(tid, None)
         return events
 
+    def _crossed_to(self, track, ctx: FrameContext) -> str | None:
+        """The side a vehicle has just crossed to, "in" or "out", or None if it hasn't."""
+        center = track.get_center()
+        distance = self.signed_distance(center)
+        side = "in" if distance > 0 else "out"
+
+        if track.id not in self._last_clear:
+            origin = self._where_it_came_from(track, ctx)
+            offset = self.signed_distance(origin)
+            if offset == 0:
+                return None  # exactly on the line: wait for the next frame
+            self._last_clear[track.id] = (origin, "in" if offset > 0 else "out")
+        old_center, old_side = self._last_clear[track.id]
+
+        # One that was counted already has to move away before it can be counted again. Until
+        # then, its box only jumps because something hides a part of it.
+        if track.id in self._counted:
+            is_off_the_line = abs(distance) >= self._reach(track)
+            if is_off_the_line and is_elsewhere(track.bbox, self._counted[track.id]):
+                del self._counted[track.id]
+            elif side != old_side:
+                return None
+
+        if abs(distance) < LINE_MARGIN * box_size(track):
+            return None
+        self._last_clear[track.id] = (center, side)
+        # A line has two ends, and driving around them is not crossing it.
+        if side != old_side and segments_intersect(old_center, center, self.p1, self.p2):
+            return side
+        return None
+
     def _reach(self, track) -> float:
-        """How far a vehicle's box extends from its center toward the line."""
+        """How far a vehicle's box extends from its middle toward the line.
+
+        That is half its width and height, projected onto the direction at right angles to
+        the line. For a level line it is half the height.
+        """
         x1, y1, x2, y2 = track.bbox
         across, down = abs(self.p2[0] - self.p1[0]), abs(self.p2[1] - self.p1[1])
         return ((x2 - x1) * down + (y2 - y1) * across) / 2 / float(np.hypot(across, down))
@@ -141,15 +151,14 @@ class LineCrossingCounter(Analyzer):
     def _where_it_came_from(self, track, ctx: FrameContext) -> Point:
         """Where a vehicle was before this line first saw it.
 
-        The tracker shows a vehicle only after a few detections, and a fast one
-        can cross in that time, so go back to where it was first detected. Not
-        for a vehicle older than the line itself (one just drawn in the
-        dashboard): whatever it did before that doesn't count.
+        The tracker shows a vehicle only after a few detections, and a fast one can cross in
+        that time. So this goes back to where it was first detected, unless the line is newer
+        than the vehicle because it was just drawn in the dashboard.
         """
-        born = ctx.frame_index - track.age
-        return (
-            track.history[0] if track.history and born >= self._first_frame else track.get_center()
-        )
+        first_frame = ctx.frame_index - track.age
+        if track.history and first_frame >= self._first_frame:
+            return track.history[0]
+        return track.get_center()
 
     def _event(self, kind: str, track, direction: str, ctx: FrameContext) -> Event:
         return Event(
