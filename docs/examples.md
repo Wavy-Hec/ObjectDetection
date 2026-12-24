@@ -1,10 +1,11 @@
 # More examples
 
-The [README](../README.md#examples) has the most common ones. The numbers here come from the
-same clips.
+The [README](../README.md#examples) has the most common ones. Most of the numbers here come from the
+same clips. On Windows, write each command on one line, without the `\`.
 
 - [Count many videos](#count-many-videos)
 - [Vehicles per hour](#vehicles-per-hour)
+- [How long does each car stop?](#how-long-does-each-car-stop)
 - [Crossings over time, with pandas](#crossings-over-time-with-pandas)
 - [Send alerts to another program](#send-alerts-to-another-program)
 - [Find things that lie on the road](#find-things-that-lie-on-the-road)
@@ -55,6 +56,39 @@ GROUP BY hour;
 ```
 
 It also gets the position of every vehicle in every frame. On a highway that is about 2 GB a day.
+
+## How long does each car stop?
+
+This is the west entrance of Joshua Tree National Park. The zone covers the place in front of the window:
+
+```bash
+flowcount --input https://www.nps.gov/nps-audiovideo/audiovideo/517946df-fcb5-457c-a706-344564cd04771080p.mp4 \
+    --zone 34%,45%,60%,45%,70%,70%,36%,70% --export-csv runs/entrance.csv
+```
+
+![A blue car stands at the window of a small building, in a blue zone that says 12 seconds. Four more cars wait behind it.](../assets/booth.jpg)
+
+`runs/entrance_events.csv` has a row for every car that leaves the zone:
+
+```python
+import pandas as pd
+
+events = pd.read_csv("runs/entrance_events.csv")
+stops = events[(events.kind == "zone_exit") & (events.dwell_s > 5)].sort_values("timestamp")
+print(stops[["timestamp", "class_label", "dwell_s"]].to_string(index=False))
+```
+
+```text
+ timestamp class_label  dwell_s
+    18.418         car    16.55
+    33.700         car    14.35
+    50.450         car    15.38
+    59.927         car     9.01
+```
+
+Each car stands still for a second or two less, because the zone also covers a bit of the way in and
+out. Cars that pass in the other lane touch the zone for a fraction of a second, so the code leaves out
+everything below 5 seconds.
 
 ## Crossings over time, with pandas
 
@@ -173,6 +207,21 @@ flowcount --input warehouse.mp4 --classes forklift
 
 YOLO11 doesn't know forklifts, so the second command switches to YOLO-World. That model needs
 another 500 MB, and a GPU to be fast.
+
+These count a landing plane and a boat, in videos by Joel Holland from
+[Dareful](https://dareful.com) (CC BY 4.0):
+
+```bash
+flowcount --input https://stream.mux.com/PF5RThQQFoCRwBAqVzsChc2gOWgBFEBhQeJWYgrwaKI.m3u8 \
+    --classes airplane --count-line 15%,25%,95%,25%
+flowcount --input https://stream.mux.com/5kAEdFxyTT2co7GizX3JhHD8ujFoDJQK8EQW9e202U01c.m3u8 \
+    --classes boat --count-line 30%,55%,85%,55%
+```
+
+This is the `--strip` of the [bison in the README](../README.md#count-a-herd-of-bison). Each of the 14
+has a tick:
+
+![14 bison side by side, with a yellow tick over each one.](../assets/bison_strip.jpg)
 
 You can also use a model you trained yourself. FlowCount then counts everything it knows, unless
 you add `--classes`:

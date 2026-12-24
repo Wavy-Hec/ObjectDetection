@@ -193,7 +193,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--input",
         "-i",
         metavar="VIDEO",
-        help="a video file, 0 for a webcam, or an rtsp:// address "
+        help="a video file, 0 for a webcam, or the address of a camera (rtsp://, https://) "
         "(default: the included sample clip, which needs no YOLO)",
     )
     parser.add_argument(

@@ -55,6 +55,8 @@ class Canvas:
         self.height, self.width = frame.shape[:2]
         self.scale = max(0.5, min(self.width / 1280, self.height / 720))
         self._labels: list[Box] = []  # where the labels are
+        self._lines: list[tuple[tuple[int, int], tuple[int, int]]] = []  # the counting lines
+        self._waiting: list[tuple] = []  # what write_labels has to write
 
     def _px(self, size: float) -> int:
         return max(1, round(size * self.scale))
@@ -178,9 +180,10 @@ class Canvas:
     def count_line(
         self, p1: Point, p2: Point, name: str, ins: int, outs: int, alert: bool = False
     ) -> None:
-        """Draw a counting line. Its label has the counts, with an arrow for each direction."""
+        """Draw a counting line. ``write_labels`` adds its counts, with an arrow for each way."""
         color = RED if alert else YELLOW
-        ends = [(round(x), round(y)) for x, y in (p1, p2)]
+        ends = (round(p1[0]), round(p1[1])), (round(p2[0]), round(p2[1]))
+        self._lines.append(ends)
         for stroke, width in ((INK, self._px(5)), (color, self._px(3))):  # a dark edge
             cv2.line(self.frame, ends[0], ends[1], stroke, width, cv2.LINE_AA)
 
@@ -197,17 +200,10 @@ class Canvas:
             (x2 - w, y2 - gap - h),
             (x2 - w, y2 + gap),
         ]
-
-        def covers_the_line(place: Point) -> bool:
-            x, y, *_ = self._move_inside(place, w, h)
-            touches, _, _ = cv2.clipLine((x - 2, y - 2, w + 4, h + 4), *ends)
-            return touches
-
-        places = [place for place in places if not covers_the_line(place)] or places
-        self.label(text, places, WHITE if alert else INK, color, size=17)
+        self._waiting.append((text, places, WHITE if alert else INK, color))
 
     def zone(self, polygon: Sequence[Point], text: str, alert: bool = False) -> None:
-        """Tint a zone, and write its label above it."""
+        """Tint a zone. ``write_labels`` adds its label."""
         color = RED if alert else BLUE
         points = np.array(polygon, dtype=float).round().astype(np.int32)
         x, y, w, h = cv2.boundingRect(points)
@@ -221,7 +217,24 @@ class Canvas:
         width, height = self.label_size(text, size=17)
         gap = self._px(4)
         places = [(x, y - gap - height), (x, y + h + gap), (x + w - width, y - gap - height)]
-        self.label(text, places, WHITE if alert else INK, color, size=17)
+        self._waiting.append((text, places, WHITE if alert else INK, color))
+
+    def write_labels(self) -> None:
+        """Write the labels of the lines and zones. Call this when all of them are drawn.
+
+        A label goes where the fewest lines run through it, which is usually none.
+        """
+        for text, places, color, background in self._waiting:
+            w, h = self.label_size(text, size=17)
+            places = sorted(places, key=lambda place: self._lines_at(place, w, h))
+            self.label(text, places, color, background, size=17)
+        self._waiting.clear()
+
+    def _lines_at(self, place: Point, width: int, height: int) -> int:
+        """How many counting lines run through a label at this place."""
+        x, y, *_ = self._move_inside(place, width, height)
+        around = (x - 2, y - 2, width + 4, height + 4)
+        return sum(cv2.clipLine(around, *line)[0] for line in self._lines)
 
     def things(self, boxes: Iterable[Sequence[float]]) -> None:
         """Mark things that lie on the road, with some space around them so that they are seen."""

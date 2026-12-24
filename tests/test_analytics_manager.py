@@ -5,6 +5,7 @@ import pytest
 from helpers import disk_is_full, kinds, track, watch
 
 from flowcount.analytics import AnalyticsManager, FrameContext, LineCrossingCounter, Zone
+from flowcount.visualization import Canvas
 
 SQUARE = [(0, 0), (100, 0), (100, 100), (0, 100)]
 INSIDE, BELOW = track(7, [40, 40, 60, 60]), track(7, [40, 140, 60, 160])
@@ -34,6 +35,12 @@ class Listener:
 @pytest.fixture
 def listener():
     return Listener()
+
+
+def test_lines_and_zones_have_labels():
+    canvas = Canvas(np.zeros((720, 1280, 3), dtype=np.uint8))
+    AnalyticsManager([LineCrossingCounter((0, 100), (200, 100)), Zone(SQUARE)]).draw(canvas)
+    assert len(canvas._labels) == 2
 
 
 def test_events_are_exported_and_returned(listener):

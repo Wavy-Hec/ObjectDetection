@@ -48,6 +48,7 @@ class AnalyticsManager:
     def draw(self, canvas: Canvas) -> None:
         for analyzer in self.analyzers:
             analyzer.draw(canvas)
+        canvas.write_labels()
 
     def record(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
         """Give the clip recorder a frame with everything drawn on it."""

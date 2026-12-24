@@ -1,0 +1,4 @@
+# YOLO doesn't know bison. It calls them cow, sheep or bear, and changes its mind from one frame to
+# the next. With this, FlowCount treats these as one kind of animal.
+tracker:
+  lookalikes: [cow, sheep, bear, horse]

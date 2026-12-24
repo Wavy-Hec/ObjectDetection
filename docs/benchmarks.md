@@ -56,8 +56,12 @@ python scripts/evaluate.py ua_detrac_training_set
 | on every 3rd frame | 2,589 | 220 | 47 |
 
 Most mistakes are vehicles that were missed, and that is mostly up to YOLO: four out of five of them
-were detected in fewer than half of the frames around the line. So a better model helps most. In two
-of the hardest recordings (`MVI_41063` and `MVI_63563`), YOLO11s missed 68 vehicles and YOLO11n 109.
+were detected in fewer than half of the frames around the line. 174 of the 186 are in four recordings
+(`MVI_40181`, `MVI_41063`, `MVI_63552` and `MVI_63563`) in which fast cars drive across the picture
+and are blurred. In the other seven, one of them at night and two at dusk, 12 of 1,058 are missed.
+
+A better model helps, too. In two of the hardest recordings (`MVI_41063` and `MVI_63563`), YOLO11s
+missed 68 vehicles and YOLO11n 109.
 
 ### What each rule is worth
 

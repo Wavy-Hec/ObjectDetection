@@ -7,6 +7,7 @@ import signal
 import sqlite3
 import subprocess
 import sys
+import time
 from types import SimpleNamespace
 
 import cv2
@@ -233,12 +234,20 @@ def test_lines_share_one_strip(road_video, monkeypatch, capsys):
 def test_learn_layout(road_video, monkeypatch, capsys):
     monkeypatch.setattr("flowcount.learning.FEWEST_VEHICLES", 1)
     assert flowcount("--input road.mp4 --learn-layout new/road.yaml") == 0
-    assert "Saved new/road.yaml\nSaved new/road.jpg\n" in capsys.readouterr().out
+    printed, log = capsys.readouterr()
+    assert "Saved new/road.yaml\nSaved new/road.jpg\n" in printed
+    assert "total" not in printed and "crossed" not in log  # it only watches
 
     assert flowcount("--input road.mp4 --layout new/road.yaml") == 0
     printed = table(capsys.readouterr().out)
     assert ["down", "in", "out"] in printed and ["up", "in", "out"] in printed
     assert printed.count(["total", "1", "0"]) == 2
+
+
+def test_count_while_learning(road_video, capsys):
+    line = "--count-line 0,120,320,120"
+    assert flowcount(f"--input road.mp4 {line} --learn-layout road.yaml") == 0
+    assert ["total", "1", "1"] in table(capsys.readouterr().out)
 
 
 def test_learn_layout_with_too_few_vehicles(road_video, tmp_path, capsys):
@@ -352,6 +361,7 @@ def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, command, mess
         "--debris",
         "--expect-direction in",
         "--detect-every 0",
+        "--stop-after 0",
     ],
 )
 def test_flags_that_would_do_nothing(flags, capsys):
@@ -510,7 +520,48 @@ def test_closed_terminal(road_video, tmp_path, monkeypatch):
     assert (tmp_path / "heat.png").exists() and (tmp_path / "strip.png").exists()
 
 
+def test_stop_after(road_video, seen_by_yolo):
+    """The video has 25 frames a second."""
+    flowcount("--input road.mp4 --stop-after 0.6")
+    assert len(seen_by_yolo) == 15
+
+
 # Cameras
+
+
+class FrontDoor(VideoSource):
+    """A camera that has pictures at these times only."""
+
+    name, width, height, fps, is_live = "front door", 320, 240, 25, True
+
+    def __init__(self, *times):
+        self.times = list(times)
+
+    def read(self):
+        if not self.times or time.monotonic() < self.times[0]:
+            return False, None
+        self.timestamp = float(self.times.pop(0))
+        return True, np.zeros((240, 320, 3), dtype=np.uint8)
+
+    def release(self):
+        pass
+
+
+def test_silent_camera(monkeypatch, caplog):
+    """A pause of 3 seconds is normal. A minute is an outage, and the camera is asked less often."""
+    clock, pauses = SimpleNamespace(now=0.0), []
+
+    def sleep(seconds):
+        pauses.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(cli.time, "sleep", sleep)
+    use_source(monkeypatch, FrontDoor(0, 3, 6, 66, 69, 129))
+    assert flowcount("--input 0 --stop-after 150") == 0
+    assert clock.now == pytest.approx(150, abs=1)
+    assert caplog.text.count("No picture from front door") == 3
+    assert pauses.count(cli.LOST_CAMERA_WAIT_S) == pytest.approx(55 + 55 + 16, abs=3)
 
 
 def test_camera_outage(monkeypatch, capsys):
@@ -578,6 +629,13 @@ def test_q_quits(road_video, press, capsys):
     assert flowcount("--input road.mp4") == 0
     out = capsys.readouterr().out
     assert "total" in out and "10 frames in" in out
+
+
+def test_q_quits_without_a_picture(monkeypatch, press):
+    use_source(monkeypatch, FrontDoor())
+    not_asked_for = press("", "", "q", "")
+    assert flowcount("--input 0") == 0
+    assert len(list(not_asked_for)) == 1
 
 
 def test_p_pauses_and_s_saves(road_video, press, tmp_path, capsys):

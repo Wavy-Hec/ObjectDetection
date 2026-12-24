@@ -76,6 +76,7 @@ treated the same, and so are small and large videos.
 
 These are for `--learn-layout`.
 
+- Nothing is counted meanwhile, unless you also use `--layout`, `--count-line` or `--zone`.
 - People are left out, and so are positions in frames where a vehicle wasn't detected. A path
   begins where the vehicle was first detected.
 - There are two lines at most, and their directions are more than 90 degrees apart. A line is
@@ -179,6 +180,9 @@ These are for `--debris`.
   a webcam, `webcam_fps`). If a video has no times, they are worked out from the frame rate.
 - When a camera is lost, the dashboard starts the next round of attempts at once. With `--live`,
   the wait between attempts grows from 0.5 to 10 seconds.
+- `--stop-after` goes by the time in a video. For a camera, it is the time since counting began.
+- If there is `.m3u8` in the address, the camera sends its video in pieces a few seconds long (HLS).
+  FlowCount then shows it at the speed at which it was filmed, 10 to 40 seconds late.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -186,6 +190,12 @@ These are for `--debris`.
 | `ATTEMPTS` | 3 | How often a lost camera is opened again before the program reports it. It keeps trying after that |
 | `FIRST_WAIT_S` | 0.5 | Seconds before the first of these attempts. The wait doubles each time |
 | `LONGEST_WAIT_S` | 10 | With `--live`, the longest wait before the next attempt to read a lost camera, in seconds |
+| `HlsSource.TIMEOUT_MS` | 15000 | The same as `TIMEOUT_MS`, for an address with `.m3u8` |
+| `REMEMBERED` | 3000 | The last frames of a camera with `.m3u8` that are remembered. After a lost connection, it sends some of them again, and those are skipped |
+| `CATCH_UP_SPEED` | 1.5 | When a piece comes late, the video plays up to this much faster until it is on time again |
+| `OUT_OF_STEP_S` | 3 | If it is more than this many seconds late, or if this much video is missing, it goes on from there at its normal speed |
+| `SILENT_AFTER_S` | 5 | Seconds without a picture until the command line says that the camera is lost. Without `--live`, the attempts to open it again come first |
+| `RETRY_WAIT_S` | 0.01 | Until then, seconds the command line waits before it asks for a picture again |
 | `LOST_CAMERA_WAIT_S` | 1 | Seconds the command line waits after a round of attempts |
 | `ENDED_EARLY` | 0.9 | A video that ends before this share of its length gets a warning |
 
@@ -218,6 +228,7 @@ These are for `--stabilize`.
 
 - A label is left out if it is much wider than its vehicle (`LABEL_TOO_WIDE`), unless the vehicle
   has just been counted or `--show-speed` is on.
+- The label of a line or a zone goes where the fewest counting lines run through it, usually none.
 - `--trails` leaves out vehicles that have moved less than half the shorter side of their box.
   Each point of a path is the average of 5 positions.
 - The frames per second on the screen are the average of the last 30 frames.

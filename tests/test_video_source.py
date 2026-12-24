@@ -9,6 +9,7 @@ import pytest
 
 from flowcount.video_source import (
     CameraSource,
+    HlsSource,
     LatestFrameGrabber,
     StreamSource,
     VideoFileSource,
@@ -20,6 +21,7 @@ from flowcount.video_source import (
 from flowcount.video_writer import VideoWriter
 
 CAMERA = "rtsp://camera.example/1"
+WEB_CAMERA = "https://camera.example/live/playlist.m3u8"
 
 
 class FakeCapture:
@@ -95,16 +97,20 @@ def test_number_is_a_webcam(capture, webcam):
     ("address", "frames", "kind"),
     [
         (CAMERA, 0, StreamSource),
+        ("rtsp://admin:p[ss@camera.example/1", 0, StreamSource),
         ("rtmp://camera.example/1", 0, StreamSource),
         ("http://camera.example/mjpeg", 0, StreamSource),
+        (WEB_CAMERA, -1, HlsSource),
+        (WEB_CAMERA + "?token=1", -1, HlsSource),
+        (WEB_CAMERA, 500, VideoFileSource),  # a recording
         ("https://example.com/traffic.mp4", 500, VideoFileSource),
     ],
 )
 def test_addresses(capture, address, frames, kind):
     capture.properties[cv2.CAP_PROP_FRAME_COUNT] = frames
     source = create_video_source(address)
-    assert isinstance(source, kind)
-    assert source.is_live == (kind is StreamSource)
+    assert type(source) is kind
+    assert source.is_live == (kind is not VideoFileSource)
 
 
 @pytest.mark.parametrize(
@@ -257,6 +263,128 @@ def test_time_limits_of_a_network_camera(capture, monkeypatch):
         cv2.CAP_PROP_READ_TIMEOUT_MSEC,
         5000,
     ]
+
+
+# Cameras on the web (HLS)
+
+
+@pytest.fixture
+def web_camera(capture, monkeypatch):
+    """Opens a camera of 25 fps. Its frames come at once, unless ``late`` has seconds for one.
+
+    ``now`` is a clock that only moves when somebody waits. The camera stops before the frame
+    ``end``. A new connection starts 50 frames back.
+    """
+
+    class Clock:
+        now, number, late, times, end = 1000.0, -1, {}, {}, 10_000
+
+        def connect(self, capture, *address):
+            self.number = max(self.number - 50, -1)
+
+        def wait(self, seconds):
+            assert seconds >= 0
+            self.now += seconds
+
+        def read(self, capture):
+            if self.number + 1 == self.end:
+                return False, None
+            self.number += 1
+            self.now += self.late.pop(self.number, 0)
+            return True, np.full((4, 4, 3), divmod(self.number, 256) + (0,), dtype=np.uint8)
+
+        def get(self, capture, prop):
+            if prop == cv2.CAP_PROP_POS_MSEC:
+                return 1000 * self.times.get(self.number, self.number / 25)
+            return capture.properties.get(prop, 0)
+
+    clock = Clock()
+    monkeypatch.setattr(time, "time", lambda: clock.now)
+    monkeypatch.setattr(time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(time, "sleep", clock.wait)
+    monkeypatch.setattr(capture, "__init__", lambda self, *address: clock.connect(self, *address))
+    monkeypatch.setattr(capture, "read", lambda self: clock.read(self))
+    monkeypatch.setattr(capture, "get", lambda self, prop: clock.get(self, prop))
+    clock.open = lambda: HlsSource(WEB_CAMERA)
+    return clock
+
+
+def test_web_camera_plays_at_the_speed_it_filmed(web_camera):
+    """Ten seconds of video arrive at once."""
+    times = times_of(web_camera.open(), 250)
+    assert times == pytest.approx(1000 + np.arange(250) / 25)
+
+
+def test_piece_that_comes_a_little_late(web_camera):
+    """After that, the video plays faster until it is on time again."""
+    web_camera.late = {100: 2}
+    times = times_of(web_camera.open(), 300)
+    assert times[100] == pytest.approx(1005.96)
+    assert np.diff(times[100:240]) == pytest.approx(1 / 25 / 1.5)
+    assert times[-20:] == pytest.approx(1000 + np.arange(280, 300) / 25)
+
+
+def test_piece_that_comes_much_too_late(web_camera):
+    """After that, the video goes on at its normal speed."""
+    web_camera.late = {100: 5}
+    times = times_of(web_camera.open(), 200)
+    assert np.diff(times[100:]) == pytest.approx(1 / 25)
+
+
+@pytest.mark.parametrize("jump", [0.0, 14.0, 7200.0])
+def test_time_in_the_stream_jumps(web_camera, jump):
+    """A piece of ten seconds is missing, or the camera was started again. Nobody waits for that."""
+    web_camera.times = {n: jump + (n - 100) / 25 for n in range(100, 200)}
+    times = times_of(web_camera.open(), 200)
+    assert np.diff(times) == pytest.approx(1 / 25, abs=0.04)
+
+
+def numbers_of(source, count):
+    """The numbers of the next frames, or None where there is none."""
+    frames = [source.read()[1] for _ in range(count)]
+    return [None if f is None else 256 * int(f[0, 0, 0]) + int(f[0, 0, 1]) for f in frames]
+
+
+def test_new_connection_shows_nothing_twice(web_camera):
+    source = web_camera.open()
+    web_camera.end = 300
+    assert numbers_of(source, 301) == [*range(300), None]
+    web_camera.end = 600
+    started = web_camera.now
+    assert numbers_of(source, 300) == [*range(300, 600)]
+    assert web_camera.now - started == pytest.approx(300 / 25, abs=1)
+
+
+def test_web_camera_that_has_stopped(web_camera):
+    """Its server still has the last pieces."""
+    source = web_camera.open()
+    web_camera.end = 100
+    assert numbers_of(source, 103) == [*range(100), None, None, None]
+
+
+def test_web_camera_that_shows_the_same_picture(web_camera, monkeypatch, capture):
+    """After a new connection, no more frames are skipped than were shown before."""
+    source, reads = web_camera.open(), []
+    black = np.zeros((4, 4, 3), dtype=np.uint8)
+    monkeypatch.setattr(capture, "read", lambda self: (reads.append(self) or True, black))
+    times_of(source, 10)
+    assert len(reads) == 10
+    source.cap = source._open()
+    times_of(source, 10)
+    assert len(reads) == 30
+
+
+@pytest.mark.parametrize(("address", "limit"), [(CAMERA, 5), (WEB_CAMERA, 15)])
+def test_old_frame_after_the_time_limit(web_camera, address, limit):
+    """When its time is up, OpenCV can still return a frame that was left in its decoder."""
+    source = create_video_source(address)
+    connection = source.cap
+    web_camera.late = {100: limit - 1}
+    times_of(source, 150)
+    assert source.cap is connection
+    web_camera.late = {200: limit}
+    times_of(source, 100)
+    assert source.cap is not connection
 
 
 # LatestFrameGrabber

@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml/badge.svg)](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml)
 
-FlowCount counts traffic in a video file or from a webcam or IP camera. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
+FlowCount counts traffic in a video, or live from a webcam, an IP camera or a public camera on the web. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
 
 ![A highway with cars in white boxes. Two yellow lines count them as they cross.](assets/i580.webp)
 
@@ -24,6 +24,8 @@ On Linux without an NVIDIA card, install the small version of PyTorch first. It 
 ```bash
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
 ```
+
+On Windows with an NVIDIA card, install PyTorch for that card first, because the standard version for Windows runs only on the processor. [The PyTorch website](https://pytorch.org/get-started/locally/) gives you the command.
 
 Then install FlowCount:
 
@@ -67,6 +69,8 @@ flowcount-web
 
 ## Examples
 
+On Windows, write each command on one line, without the `\`.
+
 ### Count your own video
 
 ```bash
@@ -87,15 +91,35 @@ The arrows next to the counts show which way is "in". To swap in and out, swap t
 
 It is easier to draw lines with the mouse. Open the video in the [dashboard](#the-dashboard), draw them there and save. Both commands use them for this video from then on.
 
-### Let FlowCount propose the lines
+### Count with a camera
 
 ```bash
-flowcount --input sample --learn-layout runs/i580.yaml
+flowcount --input 0 --live
+flowcount --input rtsp://user:password@192.168.1.20/stream --live \
+    --no-display --export-db runs/camera.db
 ```
 
-![The highway with the paths of all vehicles in white, and a yellow line across each side of the road.](assets/learned.jpg)
+`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind. If the camera drops out, FlowCount waits until it is back. If it sways in the wind, add `--stabilize`. With `--stop-after 600` it stops after ten minutes.
 
-This watches where vehicles drive, and proposes a line for each direction. A minute of normal traffic is enough. `runs/i580.jpg` shows the lines. If you like them, use them with `--layout runs/i580.yaml`.
+### Count a live highway
+
+Many road agencies show their cameras on the web. This one is at State Route 57 near Los Angeles:
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --stop-after 60 --learn-layout runs/sr57.yaml
+```
+
+![A highway with the paths of all vehicles in white, and a yellow line across each side of the road.](assets/live.jpg)
+
+For a minute, FlowCount only watches where the vehicles drive. Then it proposes a line for each direction, and saves this picture. That works with a video, too. Now count with these lines:
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --layout runs/sr57.yaml
+```
+
+There are [more live cameras](docs/live-cameras.md), such as city traffic in Seattle, a bridge over the Mississippi and a mountain road.
 
 ### Count both directions of a highway
 
@@ -108,6 +132,45 @@ flowcount --input a1.ogv --layout examples/a1.yaml --model yolo11s.pt
 ![The A1 from a bridge. A truck and a car have just been counted, with 37 oncoming and 19 leaving so far.](assets/a1.jpg)
 
 In 28 seconds, FlowCount counts 41 oncoming and 22 leaving vehicles.
+
+### Count at a roundabout
+
+This clip is in the project. Three of the four arms have a line (a tree hides the fourth), and "in" is into the roundabout:
+
+```bash
+flowcount --input examples/roundabout.mp4 --layout examples/roundabout.yaml --model yolo11s.pt \
+    --classes car truck bus motorcycle bicycle
+```
+
+![A small roundabout with a green island and a yellow line across three of its arms.](assets/roundabout.jpg)
+
+```text
+main road                in    out
+  car                     7      6
+  motorcycle              0      2
+  total                   7      8
+
+hill                     in    out
+  car                     5      2
+  total                   5      2
+
+parking lot              in    out
+  car                     1      5
+  total                   1      5
+```
+
+All 26 crossings by cars are right. The motorcycles and bicycles on the road are tiny, and 6 of their 8 crossings are missed. The default model, YOLO11n, takes two of them for cars, and counts one car twice because a pole hides its middle.
+
+### Count a herd of bison
+
+```bash
+flowcount --input https://www.nps.gov/nps-audiovideo/legacy/yell/F997403B-155D-451F-673AEB08BAA08E7A/yell-AA100701MXF_1280x720.mp4 \
+    --classes cow sheep bear horse --config examples/herd.yaml --count-line 62%,92%,62%,58%
+```
+
+![Five bison walk past a stone arch, close together. Each has a box, and eight have been counted so far.](assets/bison.jpg)
+
+14 bison leave Yellowstone, and FlowCount counts 14. YOLO doesn't know bison and calls them cows or sheep, which is what [herd.yaml](examples/herd.yaml) is for. The video is played directly from the website of the National Park Service.
 
 ### Get an alert when a vehicle stops
 
@@ -132,6 +195,22 @@ flowcount --input a42.ogv --layout examples/a42.yaml --model yolo11s.pt
 ![Nine vehicles stand on the shoulder, in a zone that has turned red.](assets/a42.jpg)
 
 With `--record-alerts runs/alerts` you also get a video clip of each alert. `--alert-webhook` [sends them to another program](docs/examples.md#send-alerts-to-another-program).
+
+### See how long a red light lasts
+
+This is an intersection in California, live again. The zone covers the lanes in front of the light:
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/EB90StateCollege.stream/playlist.m3u8 --live \
+    --zone 18%,42%,49%,40%,35%,24%,17%,24% --stalled 5
+```
+
+![A large intersection. Vehicles wait at a red light, in a zone that has turned red, while others turn.](assets/red_light.jpg)
+
+```text
+3 vehicles stand still in zone1
+the queue in zone1 is gone after 92 s
+```
 
 ### Report wrong-way drivers
 
@@ -172,16 +251,6 @@ timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s
 
 `runs/i580.csv` has the position and speed of every vehicle in every frame. The next run with the same name replaces both files. The database keeps every run. There are [examples for SQL and pandas](docs/examples.md#count-many-videos).
 
-### Count with a camera
-
-```bash
-flowcount --input 0 --live
-flowcount --input rtsp://user:password@192.168.1.20/stream --live \
-    --no-display --export-db runs/camera.db
-```
-
-`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind. If the camera drops out, FlowCount waits until it is back. If it sways in the wind, add `--stabilize`.
-
 ### See where vehicles spend their time
 
 ```bash
@@ -192,13 +261,13 @@ flowcount --input sample --heatmap runs/heatmap.jpg
 
 ### More
 
-[docs/examples.md](docs/examples.md) shows how to count many videos at once, get vehicles per hour, save video, count other things than vehicles, and use FlowCount from Python.
+[docs/examples.md](docs/examples.md) shows how to count many videos at once, get vehicles per hour, measure how long each car stops, save video, count planes and boats, and use FlowCount from Python.
 
 `flowcount --help` and `flowcount-web --help` list all options. To change a default, put a [config.yaml](config.yaml) in the folder you start the command from. An option wins over the file.
 
 ## How well it counts
 
-These are the three clips above, counted by eye and by FlowCount:
+These are the three highway clips above, counted by eye and by FlowCount:
 
 | Clip | Direction | By eye | YOLO11n | YOLO11s |
 |---|---|---|---|---|
@@ -211,7 +280,7 @@ These are the three clips above, counted by eye and by FlowCount:
 
 YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
 
-These clips were filmed in daylight, from above, by a camera that stands still. City traffic, where vehicles hide each other, is harder: on [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. Expect more mistakes at night or in the rain, too. Save a `--strip` to see how well it works on your road.
+These clips were filmed in daylight, from above, by a camera that stands still. On [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) of city traffic with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. 174 of the missed ones are in four recordings where fast cars drive across the picture and are blurred. So it works best if the camera looks along the road. Small and dark pictures are hard, too. Save a `--strip` to see how well it works on your road.
 
 On 4 CPU cores without a GPU, YOLO11n runs at 25 frames a second and YOLO11s at 14. With `--detect-every 2` it is about twice as fast, but misses more fast vehicles. On an Intel processor it also helps to [export the model to OpenVINO](docs/examples.md#make-it-faster-without-a-gpu).
 
@@ -278,6 +347,9 @@ FlowCount is under the [MIT license](LICENSE). Some parts come from others:
 
 - The I-580 clip is from the [SLICE dataset](https://www.nes.uni-due.de/wp-content/data/slice/) by Peter Roch, Lukas Laaser, Bijan Shahbaz Nejad, Marcus Handte and Pedro José Marrón, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [what was changed](flowcount/sample/README.md).
 - The pictures of the A1 and the A42 are from videos by Frank Vincentz, under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). See [how they were made](assets/README.md).
+- The roundabout is from [Surveillance Camera View of Crosswalk](https://zenodo.org/records/24149113) (SCVC) by Sarah Alves, Júlia Matos, Caio Cândido, Thiago Gomes and Michel Silva, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [what was changed](examples/README.md).
+- The live pictures from California are from cameras of [Caltrans](https://dot.ca.gov/conditions-of-use). The MIT license doesn't cover them.
+- The bison were filmed by Neal Herbert, and the west entrance of Joshua Tree by Casey Kiernan, both for the National Park Service. See [the sources](assets/README.md).
 - The lettering is [Overpass](https://github.com/RedHatOfficial/Overpass), under the [SIL Open Font License](flowcount/fonts/OFL.txt).
 - The tracker builds on the ideas of [SORT](https://arxiv.org/abs/1602.00763) and [ByteTrack](https://arxiv.org/abs/2110.06864).
 - `[yolo]` installs Ultralytics YOLO. The program and its models are under AGPL-3.0. Read [the terms](https://www.ultralytics.com/license) before you build a product or an online service on them.
