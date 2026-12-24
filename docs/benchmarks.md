@@ -1,5 +1,83 @@
 # Measurements
 
+## Counts
+
+### By eye
+
+This compares FlowCount with counting by eye, on three clips. A vehicle counts by eye when
+its middle crosses the line during the clip. Every tick was compared with the vehicle
+below it on the `--strip`, and the doubtful ones with the video.
+
+| Clip | Direction | By eye | YOLO11n | YOLO11s |
+|---|---|---|---|---|
+| I-580, 45 seconds | eastbound | 35 | 35 | 35 |
+| | westbound | 34 | 33 (1 missed) | 34 |
+| A1, 28 seconds | oncoming | 41 | 39 (2 missed) | 41 (1 missed, 1 too many) |
+| | leaving | 21 | 20 (1 missed) | 22 (1 too many) |
+| A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
+| | to Dortmund | 16 | 16 | 16 |
+
+The first clip comes with FlowCount. The other two are linked in the README, and their
+lines are in [examples](../examples). To make the strips yourself:
+
+```bash
+flowcount --input sample --strip runs/i580.jpg
+flowcount --input a1.ogv --layout examples/a1.yaml --strip runs/a1.jpg
+flowcount --input a42.ogv --layout examples/a42.yaml --strip runs/a42.jpg
+```
+
+What went wrong with YOLO11s on the A1:
+
+- A truck with a trailer looked like two trucks for a moment, right on the line. It was
+  counted twice.
+- The white load of another truck was taken for a car and counted. It also hid the red car
+  behind it, which was missed.
+
+### On labeled traffic
+
+In the [UA-DETRAC](https://arxiv.org/abs/1511.04136) dataset, every vehicle was labeled by hand.
+`scripts/evaluate.py` draws three lines across the road in 11 of its recordings and compares every
+crossing with the labels. Seven of the recordings were used while the counting was written. The
+other four (`MVI_20062`, `MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it.
+
+```bash
+python scripts/evaluate.py ua_detrac_training_set
+```
+
+| YOLO11n | Crossings | Missed | Extra |
+|---|---|---|---|
+| on every frame | 2,589 | 205 | 21 |
+| on every 3rd frame | 2,589 | 269 | 69 |
+
+Nine out of ten mistakes are vehicles that were missed, so a better model helps most. In the two
+recordings with the most mistakes (`MVI_41063` and `MVI_63563`), YOLO11s missed 65 vehicles and
+YOLO11n 112.
+
+### What each rule is worth
+
+This is the same measurement with one rule switched off at a time (`--without`):
+
+| Without | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
+|---|---|---|---|---|
+| (all rules on) | 205 | 21 | 269 | 69 |
+| `lookalikes`: car, truck and bus are one kind | 181 | 102 | 252 | 113 |
+| `double-boxes`: of two boxes on one vehicle, one is dropped | 185 | 87 | 248 | 104 |
+| `margin`: a vehicle has to be clearly past the line, and to move away before it counts again | 189 | 57 | 260 | 121 |
+| `second-round`: boxes with a low confidence continue a vehicle | 242 | 16 | 313 | 66 |
+| `origin`: the line goes back to where a vehicle was first detected | 228 | 16 | 380 | 29 |
+| `grow`: a new vehicle's box is made larger for the second match | 207 | 21 | 367 | 70 |
+
+The first three keep vehicles from being counted twice, and cost a few that are missed. The last
+two matter most when YOLO doesn't run on every frame. The rules for bicycles and motorcycles can't
+be measured here, because the dataset has none.
+
+### Proposed lines
+
+On the same 11 recordings, 945 of the 980 vehicles that drive through the picture cross a line that
+`--learn-layout` proposes. Only 664 of them cross the middle of the picture, which is where
+FlowCount counts if you don't give it a line. At the proposed lines, it counted 923 of 957
+crossings, and 15 too many.
+
 ## Speed
 
 `scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
@@ -54,34 +132,3 @@ same kind of server. It is the median of 40 frames.
 
 Without `dynamic=True`, a wide image gets gray bars to make it square, and YOLO has to look at
 those, too.
-
-## Counts
-
-This compares FlowCount with counting by eye, on three clips. A vehicle counts by eye when
-its middle crosses the line during the clip. Every tick was compared with the vehicle
-below it on the `--strip`, and the doubtful ones with the video.
-
-| Clip | Direction | By eye | YOLO11n | YOLO11s |
-|---|---|---|---|---|
-| I-580, 45 seconds | eastbound | 35 | 35 | 35 |
-| | westbound | 34 | 33 (1 missed) | 34 |
-| A1, 28 seconds | oncoming | 41 | 39 (2 missed) | 41 (1 missed, 1 too many) |
-| | leaving | 21 | 20 (1 missed) | 22 (1 too many) |
-| A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
-| | to Dortmund | 16 | 16 | 16 |
-
-The first clip comes with FlowCount. The other two are linked in the README, and their
-lines are in [examples](../examples). To make the strips yourself:
-
-```bash
-flowcount --input sample --strip runs/i580.jpg
-flowcount --input a1.ogv --layout examples/a1.yaml --strip runs/a1.jpg
-flowcount --input a42.ogv --layout examples/a42.yaml --strip runs/a42.jpg
-```
-
-What went wrong with YOLO11s on the A1:
-
-- A truck with a trailer looked like two trucks for a moment, right on the line. It was
-  counted twice.
-- The white load of another truck was taken for a car and counted. It also hid the red car
-  behind it, which was missed.
