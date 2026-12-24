@@ -8,13 +8,11 @@ A vehicle without a tick was missed; a tick without a vehicle is a false count.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import cv2
 import numpy as np
 
 from ..visualization import YELLOW, Canvas
-from .base import Analyzer, Event, FrameContext, save_picture
+from .base import Analyzer, Event, FrameContext
 from .line_counter import LineCrossingCounter
 
 
@@ -86,7 +84,3 @@ class LineStrip(Analyzer):
             Canvas(row).label(text, [(0, self.MARGIN + self.HEIGHT)], size=24)
             rows.append(row)
         return np.concatenate(rows)
-
-    def save(self, path: str | Path) -> bool:
-        """Write the picture to ``path``. False if there is nothing to show."""
-        return save_picture(path, self.render())

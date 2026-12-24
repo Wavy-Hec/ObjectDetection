@@ -49,12 +49,12 @@ class _Visit:
     """One vehicle's stay."""
 
     track_id: int  # its number when it came in
+    class_label: str
     began: int  # frame numbers
     last_seen_frame: int
     last_seen: float  # timestamp
     numbers: dict[int, int] = field(default_factory=dict)  # track id -> last seen in this frame
     stay: float = 0.0  # seconds
-    class_label: str = ""
     place: list[float] = field(default_factory=list)  # its box when it last moved
     moved_after: float = 0.0  # seconds into its stay when it last moved
     alerted: bool = False
@@ -142,8 +142,8 @@ class Zone(Analyzer):
                     continue
                 visit = self._already_here(track, ctx)
                 if visit is None:
-                    visit = _Visit(track.id, ctx.frame_index, ctx.frame_index, ctx.timestamp)
-                    visit.see(track, ctx)
+                    now, seconds = ctx.frame_index, ctx.timestamp
+                    visit = _Visit(track.id, track.class_label, now, now, seconds)
                     self._open.append(visit)
                     self.visits += 1
                     events.append(self._event("zone_enter", visit))
@@ -186,6 +186,7 @@ class Zone(Analyzer):
 
     def _close(self, visit: _Visit) -> Event:
         self._open.remove(visit)
+        self.longest_visit_s = max(self.longest_visit_s, visit.stay)
         return self._event("zone_exit", visit)
 
     def finish(self) -> list[Event]:
@@ -197,16 +198,14 @@ class Zone(Analyzer):
         data: dict = {"zone": self.name}
         if kind != "zone_enter":
             data["dwell_s"] = round(visit.stay, 2)
-            self.longest_visit_s = max(self.longest_visit_s, visit.stay)
         return Event(
             kind, visit.track_id, visit.class_label, visit.last_seen_frame, visit.last_seen, data
         )
 
     def report(self) -> str:
         visits = "visit" if self.visits == 1 else "visits"
-        return (
-            f"{self.name:<20}{self.visits:>7,} {visits}, longest {how_long(self.longest_visit_s)}"
-        )
+        longest = how_long(max(self.longest_visit_s, self.longest_stay))
+        return f"{self.name:<20}{self.visits:>7,} {visits}, longest {longest}"
 
     def draw(self, canvas: Canvas) -> None:
         text = f"{self.name}   {self.inside} inside"

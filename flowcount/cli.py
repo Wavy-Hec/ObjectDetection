@@ -18,12 +18,11 @@ import numpy as np
 from .analytics import (
     ALERTS,
     AnalyticsManager,
-    CSVExporter,
+    Analyzer,
     EventClipRecorder,
     HeatmapAccumulator,
     LineCrossingCounter,
     LineStrip,
-    SQLiteExporter,
 )
 from .analytics.base import check_picture_name, how_long, save_picture
 from .config import AppConfig
@@ -34,6 +33,7 @@ from .options import (
     build_detector,
     build_tracker,
     is_same_file,
+    open_exporters,
     open_source,
     pick_detect_every,
     resolve_config,
@@ -216,12 +216,7 @@ def build_analytics(
             after_s=config.video.clip_seconds_after,
             only=ALERTS if args.record_alerts else None,
         )
-    exporters: list = []
-    if args.export_db:  # first, because this fails if the file is no database
-        exporters.append(SQLiteExporter(args.export_db, source=source.name))
-    if args.export_csv:
-        exporters.append(CSVExporter(args.export_csv))
-    return AnalyticsManager(analyzers, exporters, recorder)
+    return AnalyticsManager(analyzers, open_exporters(args, source), recorder)
 
 
 class Window:
@@ -316,7 +311,9 @@ def run(args: argparse.Namespace) -> None:
             if window:
                 window.close()
             analytics.finish()
-            print_summary(args, analytics, writer, frames, seconds)
+            print_summary(analytics, writer, frames, seconds)
+            # After the totals: nothing that goes wrong with a picture can cost them.
+            save_pictures(args, analytics.analyzers)
         if analytics.problems:
             raise analytics.problems[0]
 
@@ -390,14 +387,9 @@ def say(text: str) -> None:
 
 
 def print_summary(
-    args: argparse.Namespace,
-    analytics: AnalyticsManager,
-    writer: VideoWriter | None,
-    frames: int,
-    seconds: float,
+    analytics: AnalyticsManager, writer: VideoWriter | None, frames: int, seconds: float
 ) -> None:
-    """The totals, and what was saved where."""
-    # Print the totals first, in case a picture can't be saved.
+    """The totals, and the files that were saved along the way."""
     say(f"\n{analytics.report()}\n")
     if seconds:
         say(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
@@ -409,12 +401,16 @@ def print_summary(
             say(f"Saved {path}")
     for path in analytics.recorder.clips if analytics.recorder else []:
         say(f"Saved {path}")
-    for analyzer in analytics.analyzers:
+
+
+def save_pictures(args: argparse.Namespace, analyzers: list[Analyzer]) -> None:
+    """The heatmap and the strip, which are only complete at the end."""
+    for analyzer in analyzers:
         if isinstance(analyzer, HeatmapAccumulator):
-            saved = save_picture(args.heatmap, analyzer.render())
+            saved = analyzer.save(args.heatmap)
             nothing = "No heatmap saved, because no vehicle was seen"
             say(f"Saved {args.heatmap}" if saved else nothing)
-    strips = [a for a in analytics.analyzers if isinstance(a, LineStrip) and a.columns]
+    strips = [a for a in analyzers if isinstance(a, LineStrip) and a.columns]
     if strips:
         save_picture(args.strip, np.concatenate([strip.render() for strip in strips]))
         full = f" (it shows the first {how_long(strips[0].seconds)})" if strips[0].is_full else ""

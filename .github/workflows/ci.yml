@@ -9,6 +9,7 @@ on:
 jobs:
   style-and-types:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,6 +23,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # the default is six hours
     strategy:
       fail-fast: false
       matrix:

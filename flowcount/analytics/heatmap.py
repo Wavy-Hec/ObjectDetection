@@ -19,16 +19,13 @@ class HeatmapAccumulator(Analyzer):
     # drawing. The picture is soft anyway, and 4K then costs the same as 360p.
     GRID_WIDTH = 320
 
-    def __init__(self, radius: float = 0.03, strength: float = 0.75, decay: float = 1.0):
+    def __init__(self, radius: float = 0.03, strength: float = 0.75):
         """
         Args:
             radius: Size of one vehicle's spot, as a fraction of the frame width.
             strength: How strongly the hottest place covers the picture (0 to 1).
-            decay: Multiply everything by this each frame. Below 1.0 the map
-                forgets, so it shows recent activity.
         """
         self.strength = strength
-        self.decay = decay
         reach = max(1, round(radius * self.GRID_WIDTH))
         distance = np.arange(-reach, reach + 1) / (reach / 2)
         profile = np.exp(-(distance**2) / 2)  # a bell curve, 1.0 in the middle
@@ -44,7 +41,6 @@ class HeatmapAccumulator(Analyzer):
         shape = (max(1, round(height * self.GRID_WIDTH / width)), self.GRID_WIDTH)
         if self.accumulator is None or self.accumulator.shape != shape:
             self.accumulator = np.zeros(shape, dtype=np.float32)
-        self.accumulator *= self.decay
         for track in ctx.tracks:
             x, y = track.get_center()
             self._add_spot(int(x * shape[1] / width), int(y * shape[0] / height))

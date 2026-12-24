@@ -48,14 +48,18 @@ def test_finish_writes_the_last_events_before_closing(make_track, make_ctx, list
     assert listener.told[-2:] == [("events", ["zone_exit"]), "closed"]
 
 
-def test_a_full_disk_does_not_take_the_other_files_along(listener):
+def test_a_full_disk_does_not_take_the_other_files_along(make_track, make_ctx, listener):
     class FullDisk(Listener):
-        def close(self):
+        def write_events(self, events):
             raise OSError("No space left on device")
 
-    manager = AnalyticsManager([], [FullDisk(), listener])
+    zone, full = Zone([(0, 0), (100, 0), (100, 100), (0, 100)]), FullDisk()
+    manager = AnalyticsManager([zone], [listener])
+    manager.update(make_ctx([make_track(1, [40, 40, 60, 60])], frame_index=1))
+    manager.exporters = [full, listener]
     manager.finish()
-    assert listener.told == ["closed"]
+    assert listener.told[-2:] == [("events", ["zone_exit"]), "closed"]
+    assert full.told == ["closed"]
     assert manager.exporters == [listener]  # so nobody is told that the other one was saved
     assert [str(problem) for problem in manager.problems] == ["No space left on device"]
 

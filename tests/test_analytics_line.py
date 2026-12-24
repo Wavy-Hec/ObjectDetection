@@ -36,9 +36,12 @@ def test_direction_in_then_out(make_track, make_ctx):
 
 def test_class_filter(make_track, make_ctx):
     counter = LineCrossingCounter((0, 100), (200, 100), classes={"person"})
-    counter.update(make_ctx([make_track(1, [40, 40, 60, 60], "car")], frame_index=1))
-    events = counter.update(make_ctx([make_track(1, [40, 140, 60, 160], "car")], frame_index=2))
-    assert events == []  # car is filtered out
+    above, below = [40, 40, 60, 60], [40, 140, 60, 160]
+    counter.update(make_ctx([make_track(1, above, "car"), make_track(2, above, "person")], 1))
+    events = counter.update(
+        make_ctx([make_track(1, below, "car"), make_track(2, below, "person")], 2)
+    )
+    assert [e.class_label for e in events] == ["person"]
 
 
 def test_counts_per_class(make_track, make_ctx):
@@ -76,7 +79,7 @@ def test_crossing_survives_short_dropout(make_track, make_ctx):
     counter.update(make_ctx([], frame_index=2))  # dropout
     counter.update(make_ctx([], frame_index=3))  # dropout
     events = counter.update(make_ctx([make_track(1, [40, 140, 60, 160])], frame_index=4))
-    assert len(events) == 1  # prev center survived the grace window
+    assert len(events) == 1
 
 
 def _drive(counter, make_track, make_ctx, ys, half=20):
@@ -151,10 +154,26 @@ def test_a_car_hidden_for_very_long_is_not_counted_again(make_track, make_ctx):
     assert (counter.total_in, counter.total_out) == (1, 0)
 
 
-def test_vehicle_first_seen_beside_the_line_still_counts(make_track, make_ctx):
+@pytest.mark.parametrize(
+    ("ys", "counts"),
+    [
+        ([98, 110, 130], (1, 0)),  # picked up 2 px before the line
+        ([102, 90, 70], (0, 1)),
+        ([100, 110, 130], (0, 0)),  # right on it: nobody knows where it came from
+        ([60, 80, 103], (0, 0)),  # not clearly past it: a tenth of the 40 px box is needed
+        ([60, 80, 104], (1, 0)),
+    ],
+)
+def test_close_to_the_line(make_track, make_ctx, ys, counts):
     counter = LineCrossingCounter((0, 100), (200, 100))
-    _drive(counter, make_track, make_ctx, [98, 110, 130])  # picked up 2 px before the line
-    assert (counter.total_in, counter.total_out) == (1, 0)
+    _drive(counter, make_track, make_ctx, ys)
+    assert (counter.total_in, counter.total_out) == counts
+
+
+def test_distances_are_in_pixels_wherever_the_line_is(make_track):
+    line = LineCrossingCounter((30, 40), (110, 100))  # 100 px long
+    assert line.signed_distance((24, 48)) == pytest.approx(10)
+    assert line._reach(make_track(1, [0, 0, 20, 10])) == pytest.approx(10)
 
 
 def test_crossing_made_before_the_track_was_confirmed_counts(make_track, make_ctx):
@@ -205,6 +224,17 @@ def test_the_line_on_the_video_shows_the_totals_and_the_alert(make_track, make_c
     _drive(counter, make_track, make_ctx, [60, 140])  # inwards: the wrong way
     counter.draw(canvas)
     assert canvas.shown == ("north", 1, 0, True)
+    counter.update(make_ctx([], frame_index=3 + counter.ALERT_FLASH_FRAMES))
+    counter.draw(canvas)
+    assert canvas.shown == ("north", 1, 0, False)  # yellow again
+
+
+def test_a_vehicle_that_is_gone_is_forgotten(make_track, make_ctx):
+    """Or a camera that runs for months would fill the memory."""
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    _drive(counter, make_track, make_ctx, [60, 140])
+    counter.update(make_ctx([], frame_index=3 + counter.FORGET_AFTER_FRAMES))
+    assert not (counter._last_seen or counter._last_clear or counter._counted)
 
 
 def test_a_waiting_bus_seen_from_the_side_is_counted_once(make_track, make_ctx):

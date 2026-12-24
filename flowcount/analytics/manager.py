@@ -34,15 +34,15 @@ class AnalyticsManager:
         events = [event for analyzer in self.analyzers for event in analyzer.update(ctx)]
         for exporter in self.exporters:
             exporter.write_tracks(ctx)
-        self._publish(events)
+            if events:
+                exporter.write_events(events)
+        self._log(events)
         return events
 
-    def _publish(self, events: list[Event]) -> None:
+    @staticmethod
+    def _log(events: list[Event]) -> None:
         for event in events:
             logger.info("%s", event.summary())
-        if events:
-            for exporter in self.exporters:
-                exporter.write_events(events)
 
     def draw(self, canvas: Canvas) -> None:
         for analyzer in self.analyzers:
@@ -53,27 +53,38 @@ class AnalyticsManager:
         if self.recorder is not None:
             self.recorder.process(frame, events, timestamp)
 
+    def replace(self, analyzers: Sequence[Analyzer]) -> list[Event]:
+        """Go on with these instead, and close the visits in zones that are gone."""
+        gone = [analyzer for analyzer in self.analyzers if analyzer not in analyzers]
+        self.analyzers = list(analyzers)
+        events = [event for analyzer in gone for event in analyzer.finish()]
+        for exporter in self.exporters:
+            exporter.write_events(events)
+        self._log(events)
+        return events
+
     def finish(self) -> list[Event]:
         """Call once at the end: closes open zone visits, files and clips.
 
         If the disk is full, the rest is still finished. ``problems`` says what went
         wrong, and ``exporters`` keeps only those whose files are complete.
         """
-        events = self.finish_some(self.analyzers)
-        self.exporters = [exporter for exporter in self.exporters if self.attempt(exporter.close)]
+        events = [event for analyzer in self.analyzers for event in analyzer.finish()]
+        self._log(events)
+        complete = []
+        for exporter in self.exporters:  # one by one: the disk of only one of them may be full
+            is_written = not events or self.attempt(exporter.write_events, events)
+            if self.attempt(exporter.close) and is_written:
+                complete.append(exporter)
+        self.exporters = complete
         if self.recorder is not None:
             self.attempt(self.recorder.close)
         return events
 
-    def finish_some(self, analyzers: Sequence[Analyzer]) -> list[Event]:
-        """Close and export the zone visits that are still open in these."""
-        events = [event for analyzer in analyzers for event in analyzer.finish()]
-        self.attempt(lambda: self._publish(events))
-        return events
-
-    def attempt(self, step: Callable[[], None]) -> bool:
+    def attempt(self, step: Callable[..., None], *arguments) -> bool:
+        """Do one step of the saving. If it fails, note why, so that the rest can go on."""
         try:
-            step()
+            step(*arguments)
         except (OSError, sqlite3.Error) as problem:
             logger.error("Could not finish saving: %s", problem)
             self.problems.append(problem)

@@ -118,9 +118,13 @@ def test_every_setting_reaches_yolo(yolo):
     assert options["classes"] == [2]
 
 
-@pytest.mark.parametrize(("width", "height", "smallest"), [(1280, 720, 20), (640, 360, 10)])
+@pytest.mark.parametrize(
+    ("width", "height", "smallest"),
+    [(1280, 720, 20), (640, 360, 10), (640, 720, 10), (1280, 360, 10)],
+)
 def test_tiny_boxes_are_dropped_in_proportion_to_the_picture(yolo, width, height, smallest):
-    just_right, too_small = [0, 0, smallest, smallest, 0.9, 2], [0, 0, smallest - 1, 50, 0.9, 2]
+    just_right = [30, 40, 30 + smallest, 40 + smallest, 0.9, 2]
+    too_small = [30, 40, 29 + smallest, 90, 0.9, 2]
     yolo.boxes = [just_right, too_small]
     frame = np.zeros((height, width, 3), dtype=np.uint8)
     (found,) = ObjectDetector(min_box_size=20).detect(frame)
@@ -144,6 +148,28 @@ def test_half_precision_only_on_a_gpu(yolo, gpu, device, knows_quantize, expecte
     ObjectDetector(device=device).detect(FRAME)
     (options,) = yolo.calls
     assert {k: v for k, v in options.items() if k in ("half", "quantize")} == expected
+
+
+@pytest.mark.parametrize(
+    ("gpu", "asked", "used"),
+    [
+        (False, "auto", "cpu"),
+        (True, "auto", "cuda"),
+        (True, "cpu", "cpu"),
+        (True, "cuda:1", "cuda:1"),
+    ],
+)
+def test_yolo_runs_where_it_was_told_to(yolo, gpu, asked, used):
+    yolo.gpu = gpu
+    ObjectDetector(device=asked).load()
+    assert yolo.device == used
+
+
+def test_segmentation_gives_every_vehicle_its_outline(yolo):
+    yolo.masks = types.SimpleNamespace(data=Numbers([[[0, 1], [1, 1]]]))
+    (found,) = ObjectDetector(use_segmentation=True).detect(FRAME)
+    assert yolo.name == "yolo11n-seg.pt" and yolo.calls[0]["retina_masks"]
+    assert found.mask.tolist() == [[0, 1], [1, 1]]
 
 
 def test_yolo_world_answers_with_the_names_that_were_asked_for(yolo):

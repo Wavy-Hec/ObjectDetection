@@ -43,6 +43,9 @@ def test_an_empty_file_or_section_means_defaults(empty):
         ({"tracker": {"track_high_thresh": 35}}, "should be a number from 0 to 1, got 35"),
         # A list without its dash would otherwise look for classes "c", "a" and "r".
         ({"detector": {"target_classes": "car"}}, "target_classes should be a list"),
+        ({"detector": {"target_classes": ["car", 5]}}, "target_classes should be a list"),
+        ({"video": {"fps_limit": -1}}, "fps_limit should be a number, 0 or more"),
+        ({"tracker": 5}, "tracker should contain settings, got 5"),
         ({"detector": {"model_name": None}}, "detector.model_name should be text"),
         ({"detector": {"image_size": 0}}, "image_size should be a whole number, 32 or more"),
         (["a", "list"], "expected the sections detector"),

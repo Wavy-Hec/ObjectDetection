@@ -408,6 +408,7 @@ with create_video_source("traffic.mp4") as video:
         for event in result.events:
             print(f"{event.timestamp:.1f} s: {event.summary()}")
 
+analytics.finish()  # closes files, clips and zone visits
 print(analytics.report())
 ```
 

@@ -49,7 +49,8 @@ dashboard look different. The same video gives slightly different totals than wi
 - `--output` can no longer overwrite the video it is reading.
 - `kill`, a closed terminal and Ctrl+C all save everything and print the totals.
 - A mistake in an option, a model name or a layout file no longer empties the files of an
-  earlier run. If the disk is full, the totals are still printed.
+  earlier run, and neither does a folder that can't be written to. If the disk is full,
+  the totals are still printed, and the command ends with an error.
 - A SQLite database keeps runs apart (`run_id`), so counting a video twice doesn't double
   its numbers. Two runs can write to it at the same time, and you can read it while they
   do. Databases from 0.4.0 still work.
@@ -92,6 +93,8 @@ dashboard look different. The same video gives slightly different totals than wi
   result itself.
 - `Analyzer.draw()` gets a `Canvas`, which has labels, lines and zones that grow with the
   picture. It replaces `draw_tracks()` and the other drawing functions.
+- `HeatmapAccumulator` has lost `decay` and `colormap`. `alpha` is called `strength`, and
+  `radius` is a fraction of the width of the picture.
 - `mypy` passes and runs in CI, which covers Python 3.10 to 3.14.
 - The command line is tested from start to finish. It had no tests before. The numbers in
   `docs/DESIGN.md` and the commands in the README are checked against the code.

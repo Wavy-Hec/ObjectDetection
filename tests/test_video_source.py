@@ -192,12 +192,21 @@ def test_a_camera_goes_by_the_computers_clock(capture, monkeypatch):
         assert source.timestamp == now
 
 
+@pytest.mark.parametrize(
+    ("camera", "hint"), [("0", "is it connected"), ("rtsp://camera.example/1", "check the address")]
+)
+def test_a_camera_that_is_not_there_says_so(capture, monkeypatch, camera, hint):
+    monkeypatch.setattr(capture, "isOpened", lambda self: False)
+    with pytest.raises(VideoSourceError, match=hint):
+        create_video_source(camera)
+
+
 @pytest.mark.parametrize("camera", ["0", "rtsp://camera.example/1"])
 def test_a_camera_that_drops_out_is_opened_again(capture, monkeypatch, camera):
     monkeypatch.setattr(CameraSource, "FIRST_WAIT_S", 0)
     source = create_video_source(camera)
-    assert source.read()[0]
     unplugged = source.cap
+    assert source.read()[0] and source.cap is unplugged  # it works, so it isn't opened again
     monkeypatch.setattr(
         capture, "read", lambda self: (self is not unplugged, np.zeros((4, 4, 3), dtype=np.uint8))
     )
@@ -220,7 +229,6 @@ class FakeCamera(VideoSource):
     def __init__(self, fail_first=0):
         self.reads = 0
         self.fail_first = fail_first
-        self.closed_by = None
 
     def read(self):
         time.sleep(0.001)
@@ -231,7 +239,7 @@ class FakeCamera(VideoSource):
         return True, np.full((2, 2, 3), self.reads % 256, dtype=np.uint8)
 
     def release(self):
-        self.closed_by = threading.current_thread().name
+        pass
 
 
 def test_grabber_gives_each_frame_once_and_only_the_newest():
@@ -249,7 +257,10 @@ def test_grabber_gives_each_frame_once_and_only_the_newest():
 
 def test_grabber_survives_an_outage():
     grabber = LatestFrameGrabber(FakeCamera(fail_first=1))
-    assert grabber.read()[0]
+    assert grabber.is_live  # or its first missing frame would end the count
+    assert (grabber.name, grabber.width, grabber.height, grabber.fps) == ("fake", 2, 2, 30)
+    ok, frame = grabber.read()
+    assert ok and frame is not None
     grabber.release()
 
 
@@ -259,24 +270,13 @@ def test_grabber_gives_up_waiting_but_not_trying():
     grabber.release()
 
 
-def test_camera_is_closed_by_the_thread_that_reads_it():
-    """Closing a camera during a read on another thread can crash Python."""
-    camera = FakeCamera()
-    grabber = LatestFrameGrabber(camera)
-    grabber.read()
-    grabber.release()
-    assert camera.closed_by == "camera"
-
-
-def test_a_dead_camera_cannot_block_for_minutes(capture, monkeypatch):
+@pytest.mark.parametrize("address", ["rtsp://camera.example/1", "http://camera.example/mjpeg"])
+def test_a_dead_camera_cannot_block_for_minutes(capture, monkeypatch, address):
     opened_with = []
-    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.extend(given))
-    StreamSource("rtsp://camera.example/1")
-    *_, limits = opened_with
-    assert limits == [
-        *(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000),
-        *(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000),
-    ]
+    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.append(given[1:]))
+    create_video_source(address)
+    limits = (cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000)
+    assert set(opened_with) == {(cv2.CAP_FFMPEG, limits)}
 
 
 def test_rewinding_starts_the_clock_again(clip):
@@ -302,6 +302,7 @@ def test_grabber_never_gives_a_frame_twice():
 
 
 def test_no_other_thread_closes_the_camera():
+    """Closing a camera during a read on another thread can crash Python."""
     camera, closed_by = FakeCamera(), []
     camera.release = lambda: closed_by.append(threading.current_thread().name)
     grabber = LatestFrameGrabber(camera)

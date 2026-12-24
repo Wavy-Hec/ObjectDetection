@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from . import sample
+from .analytics import CSVExporter, SQLiteExporter
 from .config import AppConfig, load_config
 from .detector import COCO_CLASSES, ObjectDetector, is_official
 from .layout import Layout
@@ -24,8 +25,8 @@ from .video_source import LatestFrameGrabber, VideoSource, create_video_source
 
 logger = logging.getLogger(__name__)
 
-# With --live, never leave more than this many frames between detections: fast
-# vehicles move too far in between and some are lost.
+# With --live, run YOLO at least on every 3rd frame: fast vehicles move too far in
+# between, and some are lost.
 MAX_LIVE_DETECT_EVERY = 3
 
 # flag -> where its value lives in config.yaml
@@ -196,6 +197,16 @@ def build_tracker(config: AppConfig) -> Tracker:
         output_coast=t.output_coast,
         lookalikes=t.lookalikes,
     )
+
+
+def open_exporters(args: argparse.Namespace, source: VideoSource) -> list:
+    """The files that --export-db and --export-csv ask for."""
+    exporters: list = []
+    if args.export_db:  # first, because this fails if the file is no database
+        exporters.append(SQLiteExporter(args.export_db, source=source.name))
+    if args.export_csv:
+        exporters.append(CSVExporter(args.export_csv))
+    return exporters
 
 
 def pick_detect_every(detector, frame, fps: float, tries: int = 3) -> int:

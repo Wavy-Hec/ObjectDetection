@@ -129,19 +129,17 @@ class StreamSource(CameraSource):
 
     # Without limits a dead camera can block for minutes.
     TIMEOUT_MS = 5000
+    LIMITS = (
+        *(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, TIMEOUT_MS),
+        *(cv2.CAP_PROP_READ_TIMEOUT_MSEC, TIMEOUT_MS),
+    )
 
     def __init__(self, url: str):
         self.url = url
         super().__init__(_without_password(url), usual_fps=30)
 
     def _open(self) -> cv2.VideoCapture:
-        limits = [
-            cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-            self.TIMEOUT_MS,
-            cv2.CAP_PROP_READ_TIMEOUT_MSEC,
-            self.TIMEOUT_MS,
-        ]
-        cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG, limits)
+        cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG, self.LIMITS)
         if not cap.isOpened():
             raise VideoSourceError(f"cannot open {self.name}: check the address and the camera")
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
@@ -284,7 +282,7 @@ def _is_file_on_the_web(url: str) -> bool:
     """A video file behind http has an end. A camera doesn't, and must be reconnected."""
     if not url.lower().startswith("http"):
         return False
-    probe = cv2.VideoCapture(url)
+    probe = cv2.VideoCapture(url, cv2.CAP_FFMPEG, StreamSource.LIMITS)
     frames = probe.get(cv2.CAP_PROP_FRAME_COUNT)
     probe.release()
     return frames > 0

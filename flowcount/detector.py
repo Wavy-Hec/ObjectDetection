@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -39,25 +40,15 @@ _COCO = (
 COCO_CLASSES: set[str] = set(_COCO.split(", "))
 
 
+@dataclass(eq=False)
 class Detection:
     """One object YOLO found in one frame."""
 
-    def __init__(
-        self,
-        bbox: list[float],
-        class_label: str,
-        confidence: float,
-        class_id: int = -1,
-        mask: np.ndarray | None = None,
-    ):
-        self.bbox = bbox  # [x1, y1, x2, y2] in pixels
-        self.class_label = class_label
-        self.confidence = confidence  # 0 to 1
-        self.class_id = class_id
-        self.mask = mask  # its exact outline, with --segmentation
-
-    def __repr__(self):
-        return f"Detection({self.class_label}, conf={self.confidence:.2f}, bbox={self.bbox})"
+    bbox: list[float]  # [x1, y1, x2, y2] in pixels
+    class_label: str
+    confidence: float  # 0 to 1
+    class_id: int = -1
+    mask: np.ndarray | None = None  # its exact outline, with --segmentation
 
 
 def needs_yolo_world(target_classes: set[str] | None) -> bool:
@@ -104,7 +95,6 @@ WORLD_CLASS_PROMPTS = {
     "hat": "hat on head",
     "glove": "glove on hand",
     "shoe": "shoe on foot",
-    "wallet": "wallet",
     "key": "metal key",
     "badge": "name badge or ID badge",
     "lanyard": "lanyard around neck",

@@ -43,11 +43,9 @@ from fastapi.staticfiles import StaticFiles
 from .. import sample
 from ..analytics import (
     AnalyticsManager,
-    CSVExporter,
     Event,
     HeatmapAccumulator,
     LineCrossingCounter,
-    SQLiteExporter,
     Zone,
 )
 from ..analytics.base import how_long
@@ -60,6 +58,7 @@ from ..options import (
     build_tracker,
     is_same_file,
     layout_file,
+    open_exporters,
     open_source,
     pick_detect_every,
     resolve_config,
@@ -211,7 +210,8 @@ class DashboardEngine:
         frame = self._failed_frame
         if frame is None:
             ok, frame = self.source.read()
-            self._no_picture = not ok
+            with self._lock:
+                self._no_picture = not ok
             if not ok or frame is None:
                 if not self.source.is_live:
                     self._finish()
@@ -271,9 +271,7 @@ class DashboardEngine:
         if not new or not self.pipeline:
             return
         if self.source.is_live:
-            before, self.analytics.analyzers = self.analytics.analyzers, self._analyzers()
-            gone = [a for a in before if a not in self.analytics.analyzers]
-            self._remember(self.analytics.finish_some(gone))
+            self._remember(self.analytics.replace(self._analyzers()))
             return
         try:
             self._start_over()
@@ -444,23 +442,15 @@ def engine_for(args: argparse.Namespace) -> DashboardEngine:
     if args.export_csv and is_same_file(args.export_csv, args.input):
         raise ValueError(f"{args.export_csv} is the input video itself, and would be overwritten")
 
-    def open_exporters() -> list:
-        exporters: list = []
-        if args.export_db:  # first, because this fails if the file is no database
-            exporters.append(SQLiteExporter(args.export_db, source=source.name))
-        if args.export_csv:
-            exporters.append(CSVExporter(args.export_csv))
-        return exporters
-
     keep_up = args.live and source.is_live
     return DashboardEngine(
         source,
         build_detector(args, config),
-        Layout.load(file) if file.exists() else usual_layout(args, source),
+        Layout.load(file) if args.layout and file.exists() else usual_layout(args, source),
         config,
         layout_file=file,
         detect_every=args.detect_every or (None if keep_up else 1),
-        open_exporters=open_exporters,
+        open_exporters=lambda: open_exporters(args, source),
     )
 
 
@@ -517,7 +507,7 @@ def build_app(
 
     @app.get("/healthz")
     def healthz():
-        status = engine.status()
+        status = engine.stats()["status"]
         healthy = status in ("ok", "warming", "finished")
         return JSONResponse({"status": status}, status_code=200 if healthy else 503)
 

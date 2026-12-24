@@ -20,7 +20,7 @@ from starlette.websockets import WebSocketDisconnect
 from flowcount.analytics import SQLiteExporter
 from flowcount.detector import Detection
 from flowcount.layout import Layout, LineSpec, ZoneSpec
-from flowcount.video_source import VideoSource
+from flowcount.video_source import VideoSource, VideoSourceError, create_video_source
 from flowcount.web import server
 from flowcount.web.server import DashboardEngine, build_app, engine_for, sample_engine
 
@@ -78,10 +78,18 @@ def camera(blob_detector):
 
 
 @pytest.mark.parametrize(
-    "path", ["/", "/static/dashboard.css", "/static/dashboard.js", "/font.ttf", "/api/layout"]
+    ("path", "kind"),
+    [
+        ("/", "text/html"),
+        ("/static/dashboard.css", "text/css"),
+        ("/static/dashboard.js", "javascript"),
+        ("/font.ttf", "font"),
+        ("/api/layout", "application/json"),
+    ],
 )
-def test_everything_the_page_needs_is_there(client, path):
-    assert client.get(path).status_code == 200
+def test_everything_the_page_needs_is_there(client, path, kind):
+    answer = client.get(path)
+    assert answer.status_code == 200 and kind in answer.headers["content-type"]
 
 
 def test_before_the_first_picture(client):
@@ -100,6 +108,11 @@ def test_pictures(engine, client):
     assert client.get("/heatmap.jpg").status_code == 200
 
 
+def test_the_page_is_told_what_it_shows(engine, camera):
+    """The credit for the sample clip, for example, is only there for "sample"."""
+    assert (engine.stats()["mode"], camera.stats()["mode"]) == ("sample", "camera")
+
+
 def test_the_thread_runs_and_stops():
     app = build_app()
     with TestClient(app) as client:
@@ -108,16 +121,9 @@ def test_the_thread_runs_and_stops():
     assert not app.state.engine._thread.is_alive()
 
 
-@pytest.fixture(scope="module")
-def ended():
-    """The sample clip, played to its end."""
-    engine = sample_engine()
+def test_all_numbers_agree(engine, client):
     play(engine)
-    return engine
-
-
-def test_all_numbers_agree(ended):
-    stats = TestClient(build_app(ended)).get("/api/stats").json()
+    stats = client.get("/api/stats").json()
     counts = stats["counts"]
     assert (counts["in"], counts["out"]) == (69, 0)  # what a person counts, too
     assert sum(n["in"] for n in counts["by_class"].values()) == 69
@@ -144,15 +150,21 @@ def test_a_vehicle_that_stays_too_long_is_reported(camera):
     assert stats["events"][-1]["text"] == "truck 1 has been in bay for 2 s"
 
 
-def test_the_sample_starts_over_from_zero(ended, monkeypatch):
+def test_the_sample_starts_over_from_zero(road_video, blob_detector, monkeypatch):
+    rewound = []
+    blob_detector.rewind = lambda: rewound.append(True)  # recorded boxes have to start over, too
+    clip, line = create_video_source(str(road_video)), Layout.across_the_middle(320, 240)
+    engine = DashboardEngine(clip, blob_detector, line, is_sample=True)
+    play(engine)
+    assert engine.stats()["counts"]["in"] == 1
     monkeypatch.setattr(server, "SAMPLE_PAUSE_S", 60)
-    tick(ended)
-    assert ended.status() == "finished"  # for a moment
+    tick(engine)
+    assert engine.status() == "finished"  # for a moment
     monkeypatch.setattr(server, "SAMPLE_PAUSE_S", 0)
-    tick(ended)
-    stats = ended.stats()
+    tick(engine)
+    stats = engine.stats()
     assert (stats["status"], stats["frame"], stats["counts"]["in"]) == ("ok", 1, 0)
-    assert ended.detector.at == 1  # the boxes start over, too
+    assert rewound
 
 
 def test_websocket_sends_the_same_numbers(engine, client):
@@ -165,7 +177,9 @@ def test_the_stream_announces_the_next_picture_at_once(engine):
     """Chrome shows a picture only then, and after the end of a video there is no next one."""
     tick(engine)
     route = next(r for r in build_app(engine).routes if getattr(r, "path", "") == "/video")
-    chunks = route.endpoint().body_iterator
+    answer = route.endpoint()
+    assert answer.media_type == "multipart/x-mixed-replace; boundary=frame"
+    chunks = answer.body_iterator
 
     async def first_two():
         return [await anext(chunks), await anext(chunks)]
@@ -208,6 +222,15 @@ def test_a_mistake_is_explained_and_changes_nothing(engine, client):
     answer = client.put("/api/layout", json=bad)
     assert answer.status_code == 422
     assert answer.json()["detail"] == "a needs exactly 2 points, got 1"
+    assert client.get("/api/layout").json() == before
+
+
+def test_lines_that_cannot_be_saved_are_not_used(engine, client, tmp_path):
+    (tmp_path / "notes").write_text("a file, not a folder")
+    engine.layout_file = tmp_path / "notes" / "junction.yaml"
+    before = client.get("/api/layout").json()
+    answer = client.put("/api/layout", json={"frame": [1280, 720], "zones": []})
+    assert answer.status_code == 500 and "could not save the layout" in answer.json()["detail"]
     assert client.get("/api/layout").json() == before
 
 
@@ -331,6 +354,49 @@ def test_a_wrong_model_name_costs_nothing(options, tmp_path, blob_detector):
     assert engine.stats()["frame"] == 50
 
 
+def test_a_video_plays_once(options, monkeypatch):
+    """Only the sample clip starts again."""
+    monkeypatch.setattr(server, "SAMPLE_PAUSE_S", 0)
+    engine = engine_for(options())
+    play(engine)
+    tick(engine, 3)
+    assert (engine.status(), engine.stats()["frame"]) == ("finished", 50)
+
+
+def test_the_end_of_a_video_finishes_its_files(options, tmp_path):
+    corners = "[[0, 0], [320, 0], [320, 240], [0, 240]]"
+    (tmp_path / "road.layout.yaml").write_text(
+        f"frame: [320, 240]\nzones: [{{name: bay, points: {corners}}}]"
+    )
+    engine = engine_for(options("--export-csv web.csv"))
+    play(engine)
+    shown = [event["kind"] for event in engine.stats()["events"]]
+    assert shown == ["zone_enter", "zone_enter", "zone_exit", "zone_exit"]
+    assert (tmp_path / "web_events.csv").read_text().count("zone_exit") == 2
+    assert (tmp_path / "web.csv").read_text().count("\n50,") == 2  # both cars, in the last frame
+
+
+def test_new_lines_are_kept_until_the_video_can_be_read_again(options, road_video):
+    engine = engine_for(options())
+    tick(engine, 10)
+    moved = road_video.rename("moved.mp4")
+    engine.change_layout(Layout((320, 240), [LineSpec("exit", ((0, 80), (320, 80)))]))
+    with pytest.raises(VideoSourceError):
+        engine.tick()
+    moved.rename(road_video)
+    tick(engine)
+    stats = engine.stats()
+    assert (stats["frame"], stats["lines"][0]["name"]) == (1, "exit")
+
+
+def test_live_mode_runs_yolo_as_often_as_it_measured(options, camera, monkeypatch):
+    assert engine_for(options("--live")).detect_every == 1  # a video has time
+    monkeypatch.setattr(server, "pick_detect_every", lambda *_: 3)
+    camera.detect_every = None
+    tick(camera)
+    assert camera.pipeline.detect_every == camera.stats()["detect_every"] == 3
+
+
 def test_every_video_has_its_own_layout_file(options, tmp_path):
     first = engine_for(options())
     zone = ZoneSpec("bay", ((0, 0), (90, 0), (90, 90)))
@@ -385,7 +451,7 @@ def test_the_dashboard_keeps_the_pace_of_the_video(engine):
     engine.start()
     time.sleep(0.5)
     engine.stop()
-    assert len(ticks) <= 0.5 * engine.source.fps + 3
+    assert 3 <= len(ticks) <= 0.5 * engine.source.fps + 3
 
 
 @pytest.fixture
@@ -408,8 +474,11 @@ def test_the_command_only_lets_this_computer_in(started):
     app = started()
     assert TestClient(app, base_url="http://127.0.0.1:8000").get("/").status_code == 200
     assert TestClient(app, base_url="http://evil.example").get("/").status_code == 400
-    app = started("--host 0.0.0.0")
-    assert TestClient(app, base_url="http://192.168.1.50:8000").get("/").status_code == 200
+    client = TestClient(started("--host 0.0.0.0"), base_url="http://192.168.1.50:8000")
+    assert client.get("/").status_code == 200
+    origin = {"origin": "http://192.168.1.50:8000"}
+    with client.websocket_connect("ws://192.168.1.50:8000/ws/stats", headers=origin) as socket:
+        assert socket.receive_json()["mode"] == "sample"
 
 
 def test_a_wrong_input_gets_one_clear_line(started):

@@ -59,9 +59,8 @@ def test_a_full_strip_stops_and_says_what_it_covers(strip, make_ctx):
     assert strip.seconds == pytest.approx((one_row - 1) / 25)
 
 
-def test_nothing_to_save_before_the_first_frame(strip, tmp_path):
+def test_there_is_no_picture_before_the_first_frame(strip):
     assert strip.render() is None
-    assert strip.save(tmp_path / "strip.jpg") is False
 
 
 def tick_position(row):

@@ -62,6 +62,17 @@ def test_track_center_and_speed():
     assert track.get_speed() == 5.0  # 3-4-5 triangle
 
 
+def test_a_track_says_where_the_vehicle_came_from_and_how_fast_it_is():
+    """Lines look back to where a vehicle was first detected, and the exports have its speed."""
+    tracker = Tracker(min_hits=1)
+    for i in range(10):
+        box = [100 + 5 * i, 100, 180 + 5 * i, 160]
+        (track,) = tracker.update([make_det(box, "car", 0.5 + i / 100)])
+    assert track.history == [(140 + 5 * i, 130) for i in range(10)]
+    assert (track.age, track.hits, track.confidence) == (9, 10, 0.59)
+    assert track.velocity == pytest.approx((5, 0), abs=0.1)
+
+
 def test_low_confidence_detection_recovers_existing_track():
     tracker = Tracker(min_hits=1)
     first = tracker.update([make_det([100, 100, 200, 200], conf=0.9)])
@@ -231,9 +242,10 @@ def test_one_sure_mistake_does_not_change_the_label():
 
 
 @pytest.mark.parametrize(("class_aware", "ids"), [(True, [1, 2]), (False, [1])])
-def test_a_person_takes_over_a_cars_id_only_if_that_is_allowed(class_aware, ids):
+@pytest.mark.parametrize("other", ["car", "dog"])
+def test_a_person_takes_over_another_things_id_only_if_that_is_allowed(class_aware, ids, other):
     tracker = Tracker(min_hits=1, class_aware=class_aware)
-    tracker.update([make_det([100, 100, 200, 160], "car")])
+    tracker.update([make_det([100, 100, 200, 160], other)])
     tracks = tracker.update([make_det([100, 100, 200, 160], "person")])
     assert [t.id for t in tracks] == ids
 
@@ -274,8 +286,7 @@ def test_a_rider_and_the_bike_are_one():
     for i in range(10):
         tracks = tracker.update(rider(100 + 5 * i))
     assert [(t.id, t.class_label) for t in tracks] == [(1, "bicycle")]
-    x1, y1, x2, y2 = tracks[0].bbox
-    assert abs(y1 - 80) < 3 and abs(y2 - 170) < 3  # the box goes around both
+    assert tracks[0].bbox == pytest.approx([145, 80, 195, 170], abs=3)  # around both
 
 
 def test_a_rider_keeps_one_number_whatever_yolo_sees():
@@ -284,6 +295,27 @@ def test_a_rider_keeps_one_number_whatever_yolo_sees():
     for i, seen in enumerate(["person"] * 8 + ["both", "person", "bike", "both", "person"] * 3):
         tracks = tracker.update(rider(100 + 5 * i, seen, "motorcycle"))
     assert [(t.id, t.class_label) for t in tracks] == [(1, "motorcycle")]
+
+
+def test_a_riders_foot_may_be_a_little_below_the_wheels():
+    bike, person = make_det([100, 110, 150, 170], "bicycle"), make_det([110, 80, 140, 175])
+    (track,) = Tracker(min_hits=1).update([bike, person])
+    assert track.class_label == "bicycle"
+
+
+def test_one_bike_box_does_not_put_somebody_on_a_bike():
+    tracker = Tracker()
+    for i in range(10):
+        person, bike = rider(100 + 5 * i)
+        tracks = tracker.update([bike if i == 8 else person])
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "person")]
+
+
+def test_one_mistake_does_not_change_the_kind_of_bike():
+    tracker = Tracker()
+    for i in range(10):
+        tracks = tracker.update(rider(100 + 5 * i, bike="motorcycle" if i == 9 else "bicycle"))
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "bicycle")]
 
 
 def test_a_sure_person_on_an_unsure_bike_is_still_followed():
@@ -298,6 +330,7 @@ def test_a_sure_person_on_an_unsure_bike_is_still_followed():
         [110, 100, 140, 190],  # stands in front of it: feet lower than the wheels
         [165, 80, 195, 150],  # next to it
         [110, 20, 140, 100],  # behind it, further away
+        [110, 120, 140, 165],  # a child behind it, lower than the handlebars
     ],
 )
 def test_somebody_near_a_parked_bike_is_not_its_rider(person):
@@ -310,4 +343,12 @@ def test_walking_past_a_parked_bike_changes_nothing():
     tracker, parked = Tracker(), make_det([300, 110, 350, 170], "bicycle", 0.8)
     for x in range(0, 600, 10):
         tracks = tracker.update([parked, make_det([x, 100, x + 30, 190], "person", 0.8)])
-    assert sorted((t.class_label, t.id) for t in tracks) == [("bicycle", 1), ("person", 2)]
+    bike, person = sorted(tracks, key=lambda t: t.id)
+    assert (bike.class_label, person.class_label) == ("bicycle", "person")
+    assert bike.bbox == pytest.approx([300, 110, 350, 170], abs=1)
+
+
+def test_only_a_person_can_be_a_rider():
+    bike, car = [100, 110, 150, 170], [60, 60, 190, 172]
+    tracks = Tracker(min_hits=1).update([make_det(bike, "bicycle"), make_det(car, "car")])
+    assert {t.class_label: t.bbox for t in tracks} == {"bicycle": bike, "car": car}

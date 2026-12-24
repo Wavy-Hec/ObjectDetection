@@ -197,3 +197,12 @@ def test_a_database_in_use_holds_up_the_count_only_once(tmp_path, one_frame, mon
 def test_the_events_of_two_runs_never_share_a_file(tmp_path):
     names = [CSVExporter(tmp_path / f"counts.{day}").events_path for day in ("monday", "tuesday")]
     assert names[0] != names[1]
+
+
+def test_closing_the_database_saves_the_last_rows(tmp_path, one_frame):
+    exporter = SQLiteExporter(tmp_path / "traffic.db")
+    exporter.write_tracks(one_frame[0])  # not yet written: that happens every 50 frames
+    exporter.close()
+    db = sqlite3.connect(tmp_path / "traffic.db")
+    assert db.execute("SELECT count(*) FROM tracks").fetchone() == (1,)
+    db.close()

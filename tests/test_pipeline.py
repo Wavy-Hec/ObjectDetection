@@ -7,7 +7,7 @@ from flowcount.analytics import AnalyticsManager, Analyzer, Event
 from flowcount.detector import Detection
 from flowcount.pipeline import Pipeline
 from flowcount.tracker import Tracker
-from flowcount.visualization import RED, YELLOW
+from flowcount.visualization import RED, YELLOW, Canvas
 
 FRAME = np.zeros((100, 100, 3), dtype=np.uint8)
 
@@ -98,6 +98,31 @@ def test_counted_vehicles_turn_yellow_and_wrong_way_drivers_red(kinds, color):
     )
     picture = pipeline.process_frame(np.zeros((360, 640, 3), dtype=np.uint8)).frame.astype(int)
     assert (np.abs(picture - color).max(axis=2) < 12).any()
+
+
+@pytest.mark.parametrize(
+    ("kinds", "at_once", "later"),
+    [(["line_cross"], "counted", None), (["line_cross", "wrong_way"], "wrong_way", "wrong_way")],
+)
+def test_yellow_lasts_a_moment_and_red_stays(pipeline, kinds, at_once, later):
+    class Counter(Analyzer):
+        def update(self, ctx):
+            return [Event(kind, 1, "car", 1, 0.0) for kind in kinds if ctx.frame_index == 1]
+
+    pipeline.analytics_manager.analyzers = [Counter()]
+    tracks = pipeline.process_frame(FRAME).tracks
+    assert pipeline._marks(tracks).get(1) == at_once
+    for _ in range(Pipeline.COUNTED_FLASH_FRAMES):
+        tracks = pipeline.process_frame(FRAME).tracks
+    assert pipeline._marks(tracks).get(1) == later
+
+
+def test_shapes_boxes_and_names_are_drawn(pipeline, monkeypatch):
+    drawn = []
+    for step in ("shapes", "boxes", "names"):
+        monkeypatch.setattr(Canvas, step, lambda *_, step=step: drawn.append(step))
+    pipeline.process_frame(FRAME)
+    assert drawn == ["shapes", "boxes", "names"]
 
 
 def test_the_counts_are_never_hidden_by_a_box(pipeline):

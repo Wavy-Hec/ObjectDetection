@@ -53,11 +53,12 @@ BIKES = ("bicycle", "motorcycle")
 # Anybody with their feet lower than that is standing in front of it.
 FEET_BELOW_BIKE = 0.1
 
-# How far to grow a box on every side, as a fraction of its size and for every
-# frame that passed, while its track has no speed yet.
+# How far to grow a box on every side while its track has no speed yet: this fraction
+# of its size, for every frame since YOLO last looked.
 NEWBORN_GROW = 0.3
 
-# Detected centers kept per track, for drawing trails.
+# Detected centers kept per track: for drawing trails, and for a line to see where a
+# vehicle came from.
 HISTORY_LENGTH = 60
 
 
@@ -222,26 +223,20 @@ class Tracker:
         self._predict()
         frames, self._skipped = self._skipped + 1, 0
 
-        detections = self._one_box_each(detections or [])
-        high = [d for d in detections if d.confidence >= self.track_high_thresh]
-        low = [
+        detections = self._one_box_each(detections)
+        sure = [d for d in detections if d.confidence >= self.track_high_thresh]
+        unsure = [
             d for d in detections if self.track_low_thresh <= d.confidence < self.track_high_thresh
         ]
 
-        # Pass 1: confident boxes against every track. Pass 2: weak boxes
-        # against the tracks that are still without one.
-        everyone = list(range(len(self.followed)))
-        matches, new, unmatched = self._match(high, everyone, frames)
-        for d, t in matches:
-            self.followed[t].update(high[d])
-        matches, _, hidden = self._match(low, unmatched, frames)
-        for d, t in matches:
-            self.followed[t].update(low[d])
-        for t in hidden:
-            self.followed[t].miss()
-
-        for d in new:
-            self.followed.append(_Followed(self._next_id, high[d]))
+        # Round 1: the sure boxes and every track. Round 2: the unsure boxes
+        # and the tracks that are still without one.
+        new, waiting = self._match(sure, self.followed, frames)
+        _, hidden = self._match(unsure, waiting, frames)
+        for track in hidden:
+            track.miss()
+        for det in new:
+            self.followed.append(_Followed(self._next_id, det))
             self._next_id += 1
 
         # Forget what nobody has seen for too long.
@@ -296,17 +291,17 @@ class Tracker:
                 kept.append(det)
         return kept
 
-    def _match(self, detections: list[Detection], track_indices: list[int], frames: int):
-        """Pair detections with some of the tracks so that they overlap most in total.
+    def _match(
+        self, detections: list[Detection], tracks: list[_Followed], frames: int
+    ) -> tuple[list[Detection], list[_Followed]]:
+        """Give the tracks their new boxes, so that they overlap most in total.
 
-        ``frames`` is how many went by since YOLO last looked. Returns the pairs,
-        as (detection index, track index), and the detections and the tracks that
-        are left over. Track indices refer to ``self.followed``.
+        ``frames`` is how many went by since YOLO last looked. Returns the
+        detections and the tracks that are left over.
         """
-        if not detections or not track_indices:
-            return [], list(range(len(detections))), list(track_indices)
+        if not detections or not tracks:
+            return detections, tracks
 
-        tracks = [self.followed[i] for i in track_indices]
         boxes = np.array([d.bbox for d in detections], dtype=float)
         states = np.array([t.motion.bbox for t in tracks])
         scores = overlaps(boxes, states)
@@ -320,15 +315,13 @@ class Tracker:
             have = np.array([self._kind(t.label[0]) for t in tracks])
             scores[wanted[:, None] != have[None, :]] = 0.0  # never matched across kinds
 
-        pairs = [
-            (int(d), int(t))
-            for d, t in zip(*linear_sum_assignment(-scores), strict=True)
-            if scores[d, t] >= self.iou_threshold
-        ]
-        matched_d = {d for d, _ in pairs}
-        matched_t = {t for _, t in pairs}
+        used, found = set(), set()
+        for d, t in zip(*linear_sum_assignment(-scores), strict=True):
+            if scores[d, t] >= self.iou_threshold:
+                tracks[t].update(detections[d])
+                used.add(d)
+                found.add(t)
         return (
-            [(d, track_indices[t]) for d, t in pairs],
-            [d for d in range(len(detections)) if d not in matched_d],
-            [track_indices[t] for t in range(len(tracks)) if t not in matched_t],
+            [det for d, det in enumerate(detections) if d not in used],
+            [track for t, track in enumerate(tracks) if t not in found],
         )

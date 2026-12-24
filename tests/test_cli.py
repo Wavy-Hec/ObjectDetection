@@ -15,8 +15,10 @@ import pytest
 
 from flowcount import cli, sample
 from flowcount import options as shared
-from flowcount.analytics import LineStrip
+from flowcount.analytics import CSVExporter, LineStrip
 from flowcount.cli import main, parse_points
+from flowcount.config import AppConfig
+from flowcount.layout import Layout, LineSpec, ZoneSpec
 from flowcount.video_source import VideoFileSource, VideoSource, create_video_source
 
 
@@ -29,10 +31,11 @@ def workplace(tmp_path, monkeypatch, blob_detector):
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(cli, "build_detector", lambda *_: blob_detector)
     monkeypatch.setattr(cli, "end_by", lambda signum: None)  # it would end pytest
-    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    names = [name for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    before = {name: signal.getsignal(getattr(signal, name)) for name in names}
     yield
-    for s, handler in before.items():
-        signal.signal(s, handler)
+    for name, handler in before.items():
+        signal.signal(getattr(signal, name), handler)
 
 
 def flowcount(command):
@@ -100,6 +103,7 @@ def test_saves_everything_it_says_it_saved(road_video, tmp_path, capsys):
     assert ways == ["in", "out"]
     db = sqlite3.connect("out/t.db")
     assert db.execute("SELECT count(*) FROM events WHERE kind = 'line_cross'").fetchone() == (2,)
+    assert db.execute("SELECT source FROM runs").fetchall() == [("road.mp4",)]
     db.close()
 
 
@@ -187,6 +191,8 @@ def test_a_typo_in_a_line_leaves_earlier_results_alone(road_video, tmp_path):
 @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
 def test_being_stopped_still_saves_and_reports(road_video, blob_detector, capsys, name):
     """Ctrl+C sends SIGINT, `kill` sends SIGTERM, and closing the terminal sends SIGHUP."""
+    if not hasattr(signal, name):
+        pytest.skip("Windows has no SIGHUP")
     detect, seen = blob_detector.detect, []
 
     def detect_until_killed(frame):
@@ -227,8 +233,9 @@ def test_being_stopped_still_saves_and_reports(road_video, blob_detector, capsys
 def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, options, message):
     (tmp_path / "empty.yaml").write_text("frame: [320, 240]")
     assert flowcount(options) == 1
-    err = capsys.readouterr().err
+    out, err = capsys.readouterr()
     assert message in err and err.count("\n") == 1 and "Traceback" not in err
+    assert out == ""  # nobody had to wait for the end of the video to hear it
 
 
 @pytest.mark.parametrize("options", ["--dwell 5", "--expect-direction in", "--detect-every 0"])
@@ -335,6 +342,17 @@ def test_detect_every_runs_yolo_less_often(road_video, blob_detector):
     assert len(seen) == 25  # of 50 frames
 
 
+def test_many_lines_share_the_height_of_one_strip():
+    lines = [LineSpec(f"line{i}", ((0, i), (320, i))) for i in range(10)]
+    zone = ZoneSpec("bay", ((0, 0), (9, 0), (9, 9)))
+    args = cli.parse_arguments(["--input", "road.mp4", "--strip", "strip.png"])
+    config = AppConfig.from_dict({"tracker": {"max_age": 99}})
+    analytics = cli.build_analytics(args, config, None, Layout((320, 240), lines, [zone]))
+    strips = [a for a in analytics.analyzers if isinstance(a, LineStrip)]
+    assert [strip.room for strip in strips] == [30 * strip.frames_per_row for strip in strips]
+    assert analytics.analyzers[0].grace_frames == 99  # as long as the tracker remembers
+
+
 def test_the_strip_shows_every_line(road_video):
     lines = "--count-line 0,60,320,60 --count-line 0,180,320,180"
     flowcount(f"--input road.mp4 {lines} --strip strip.png")
@@ -381,6 +399,22 @@ def test_live_takes_the_newest_frames_and_leaves_detect_every_alone(road_video, 
     assert wrapped == [camera]
 
 
+def test_live_runs_yolo_as_often_as_it_measured(road_video, blob_detector, monkeypatch):
+    camera, detect, seen = create_video_source("road.mp4"), blob_detector.detect, []
+    camera.is_live = True
+    blob_detector.detect = lambda frame: seen.append(frame) or detect(frame)
+
+    def nobody_waits(seconds):
+        raise KeyboardInterrupt  # the "camera" has stopped, so press Ctrl+C
+
+    monkeypatch.setattr(shared, "create_video_source", lambda *_, **__: camera)
+    monkeypatch.setattr(shared, "LatestFrameGrabber", lambda camera: camera)
+    monkeypatch.setattr(cli, "pick_detect_every", lambda *_: 3)
+    monkeypatch.setattr(cli.time, "sleep", nobody_waits)
+    assert flowcount("--input 0 --live") == 0
+    assert len(seen) == 17  # of 49 frames; the first one was for measuring
+
+
 def test_fps_limit_is_kept(road_video, tmp_path, monkeypatch):
     (tmp_path / "config.yaml").write_text("video: {fps_limit: 10}")
     pauses = []
@@ -389,15 +423,53 @@ def test_fps_limit_is_kept(road_video, tmp_path, monkeypatch):
     assert len(pauses) == 50 and max(pauses) <= 0.1  # as if every frame took no time
 
 
-def test_q_stops_and_still_prints_the_totals(road_video, monkeypatch, capsys):
-    monkeypatch.setenv("DISPLAY", ":0")
-    for name in ("namedWindow", "imshow", "destroyAllWindows"):
-        monkeypatch.setattr(cv2, name, lambda *_: None)
-    keys = iter([255] * 9 + [ord("q")] + [255] * 40)  # 255: no key
-    monkeypatch.setattr(cv2, "waitKey", lambda _: next(keys))
+@pytest.fixture
+def press(monkeypatch):
+    """Play a window in which somebody presses these keys, one for each time it asks."""
+
+    def _press(*keys):
+        monkeypatch.setenv("DISPLAY", ":0")
+        for name in ("namedWindow", "imshow", "destroyAllWindows"):
+            monkeypatch.setattr(cv2, name, lambda *_: None)
+        pressed = iter([ord(key) if key else 255 for key in keys])  # 255: no key
+        monkeypatch.setattr(cv2, "waitKey", lambda _: next(pressed))
+        return pressed
+
+    return _press
+
+
+def test_q_stops_and_still_prints_the_totals(road_video, press, capsys):
+    press(*[""] * 9, "q")
     assert flowcount("--input road.mp4") == 0
     out = capsys.readouterr().out
     assert "total" in out and "10 frames in" in out
+
+
+def test_no_display_means_no_window(road_video, press):
+    not_asked_for = press(*[""] * 50)
+    flowcount("--input road.mp4 --no-display")
+    assert len(list(not_asked_for)) == 50
+
+
+@pytest.mark.parametrize("flag", ["--trails", "--show-speed"])
+def test_flags_for_the_picture_change_it(road_video, flag):
+    pictures = []
+    for name, options in (("plain", ""), ("marked", flag)):
+        flowcount(f"--input road.mp4 --output {name}.mp4 {options}")
+        video = cv2.VideoCapture(f"{name}.mp4")
+        for _ in range(30):
+            picture = video.read()[1].astype(int)
+        pictures.append(picture)
+    assert np.abs(pictures[0] - pictures[1]).max() > 100
+
+
+def test_p_pauses_and_s_saves_a_picture(road_video, press, tmp_path, capsys):
+    not_asked_for = press("p", "", "", "p", "s", *[""] * 48)
+    assert flowcount("--input road.mp4") == 0
+    assert "50 frames in" in capsys.readouterr().out
+    assert list(not_asked_for) == []  # during the pause it asked three times more
+    (picture,) = tmp_path.glob("flowcount_*.jpg")
+    assert cv2.imread(str(picture)).shape == (240, 320, 3)
 
 
 @pytest.mark.parametrize("when", ["write_tracks", "close"])
@@ -405,7 +477,7 @@ def test_a_full_disk_costs_the_file_but_not_the_totals(road_video, monkeypatch, 
     def disk_is_full(*_):
         raise OSError("No space left on device")
 
-    monkeypatch.setattr(cli.CSVExporter, when, disk_is_full)
+    monkeypatch.setattr(CSVExporter, when, disk_is_full)
     line = "--count-line 0,120,320,120"
     assert flowcount(f"--input road.mp4 {line} --export-csv t.csv --strip strip.png") == 1
     printed = capsys.readouterr()

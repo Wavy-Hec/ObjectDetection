@@ -52,6 +52,8 @@ def test_a_label_takes_the_first_place_that_is_free():
     canvas.label("first", [(100, 100)])
     canvas.label("second", [(110, 105), (400, 400)], INK, YELLOW)
     assert where(canvas, YELLOW)[:2] == (400, 400)
+    canvas.label("below the first", [(100, 160), (700, 400)], INK, BLUE)
+    assert where(canvas, BLUE)[:2] == (100, 160)
     canvas.label("third", [(110, 105)], WHITE, RED, required=False)
     assert not has(canvas, RED)  # no room, and not important enough
 
@@ -129,6 +131,17 @@ def test_lines_and_their_alerts_can_be_told_apart():
     alert.count_line((0, 300), (1280, 300), "line1", 1, 0, alert=True)
     assert has(normal, YELLOW) and not has(normal, RED)
     assert has(alert, RED) and not has(alert, YELLOW)
+    assert tuple(normal.frame[300, 900]) == YELLOW  # the line itself, far from its label
+    assert tuple(alert.frame[300, 900]) == RED
+
+
+@pytest.mark.parametrize("angle", [0, 180])
+def test_the_tip_of_an_arrow_is_in_front(angle):
+    canvas = road()
+    canvas.label((angle,), [(100, 100)], size=60)
+    x, y, w, h = where(canvas, WHITE)
+    white = (canvas.frame[y : y + h, x : x + w] > 200).all(axis=2).sum(axis=1)  # in each row
+    assert white[2] < white[-3] if angle == 0 else white[2] > white[-3]
 
 
 @pytest.mark.parametrize(
@@ -151,6 +164,8 @@ def test_a_zone_is_tinted_inside_and_only_there():
     corners = [canvas.frame[y, x] for x in (110, 290) for y in (150, 290)]
     assert all((corner != 90).any() for corner in corners)
     assert (canvas.frame[250, 400] == 90).all()
+    ((_, _, _, bottom),) = canvas._labels
+    assert 80 < bottom <= 100  # just above the zone
 
 
 def test_labels_of_lines_zones_and_vehicles_keep_clear_of_each_other():
@@ -174,9 +189,11 @@ def test_things_partly_or_fully_outside_the_picture_do_not_crash():
     draw_vehicles(Canvas(np.zeros((8, 8, 3), dtype=np.uint8)), [track(4, (0, 0, 8, 8))])
 
 
-def test_shapes_tint_only_the_object():
-    mask = np.zeros((720, 1280), dtype=np.float32)
-    mask[100:200, 100:200] = 1
+@pytest.mark.parametrize("scale", [1, 2])
+def test_shapes_tint_only_the_object(scale):
+    """Also when YOLO's outline is smaller than the picture."""
+    mask = np.zeros((720 // scale, 1280 // scale), dtype=np.float32)
+    mask[100 // scale : 200 // scale, 100 // scale : 200 // scale] = 1
     canvas = road()
     canvas.shapes([Detection([100, 100, 200, 200], "car", 0.9, mask=mask)])
     assert canvas.frame[150, 150].min() > 90 and (canvas.frame[300, 300] == 90).all()

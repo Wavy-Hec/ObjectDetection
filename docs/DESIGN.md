@@ -154,7 +154,8 @@ There is no login.
 ## Every number and rule
 
 `tests/test_docs.py` compares these tables with the code, and fails if a number is
-missing here.
+missing here. It can only check numbers that have a name in the code. The others are
+under "Other rules".
 
 ### Settings
 
@@ -227,7 +228,8 @@ are treated the same, and so are small and large videos.
 | `PATIENCE_S` | 5 | Seconds to wait while another program writes to the database |
 | `PROGRESS_EVERY_S` | 5 | Seconds between progress messages |
 
-With `--live`, the pause between two rounds of attempts grows from 0.5 to 10 seconds.
+The pause between two rounds of attempts is one second. With `--live` it grows from 0.5 to
+10 seconds.
 
 ### Fixed numbers in the dashboard
 
@@ -270,8 +272,9 @@ shows at least the last 15 minutes.
   one was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3%
   of the width of the picture.
 - An `http` address with a known length is treated as a video, any other as a camera.
-- If a video or a camera doesn't say its frame rate, 30 is assumed (for a webcam,
-  `webcam_fps`). If a video has no times, they are worked out from the frame rate.
+- If a video or a camera doesn't say its frame rate, or says 1000 or more, 30 is assumed
+  (for a webcam, `webcam_fps`). If a video has no times, they are worked out from the
+  frame rate.
 - A video that ends before 90% of its length gets a warning.
 - As soon as YOLO sees a bicycle or motorcycle under a person, the frames in which it saw
   only a person no longer count for the type.
@@ -293,6 +296,9 @@ shows at least the last 15 minutes.
   crosses two lines is in them twice.
 - A line or zone has to be in the picture at least partly. Its name can have 100 characters.
 - A CSV file is replaced by the next run that has the same name.
+- `--trails` leaves out vehicles that have moved less than half the shorter side of their
+  box. Each point of a path is the average of 5 positions.
+- The frames per second on the screen are the average of the last 30 frames.
 
 ## Tests
 

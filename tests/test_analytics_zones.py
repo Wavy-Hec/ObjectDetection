@@ -21,7 +21,7 @@ def test_enter_exit_and_occupancy(make_track, make_ctx):
     assert zone.inside == 0
 
     (entered,) = zone.update(make_ctx([_car(make_track, 200)], frame_index=2, timestamp=1.0))
-    assert entered.kind == "zone_enter"
+    assert (entered.kind, entered.class_label) == ("zone_enter", "car")
     assert zone.inside == 1
 
     (left,) = zone.update(make_ctx([_car(make_track, 20)], frame_index=3, timestamp=5.0))
@@ -70,11 +70,9 @@ def test_dwell_fires_only_once(make_track, make_ctx):
 
 def test_class_filter_on_zone(make_track, make_ctx):
     zone = Zone(SQUARE, "z", classes={"person"})
-    events = zone.update(
-        make_ctx([make_track(1, [190, 190, 210, 210], "car")], frame_index=1, timestamp=0.0)
-    )
-    assert events == []
-    assert zone.inside == 0
+    box = [190, 190, 210, 210]
+    events = zone.update(make_ctx([make_track(1, box, "car"), make_track(2, box, "person")]))
+    assert [(e.kind, e.class_label) for e in events] == [("zone_enter", "person")]
 
 
 def test_dropped_detections_do_not_restart_the_visit(make_track, make_ctx):
@@ -95,6 +93,14 @@ def test_parking_on_the_edge_is_one_visit(make_track, make_ctx):
     for i in range(1, 101):
         x = 102 if i % 2 else 98  # the box trembles across the edge
         events += zone.update(make_ctx([_car(make_track, x)], frame_index=i, timestamp=i / 25))
+    assert [e.kind for e in events] == ["zone_enter"]
+
+
+def test_driving_along_the_edge_is_one_visit(make_track, make_ctx):
+    zone, events = Zone(SQUARE, "z"), []  # left edge at x=100
+    for i in range(1, 16):
+        x = 102 if i % 2 else 98  # the box trembles across the edge
+        events += zone.update(make_ctx([_car(make_track, x, y=120 + 10 * i)], i, i / 25))
     assert [e.kind for e in events] == ["zone_enter"]
 
 
@@ -212,11 +218,12 @@ def test_a_parked_car_with_a_new_number_leaves_when_it_drives_off(make_track, ma
 
 
 def test_a_second_car_next_to_a_parked_one_is_a_visit_of_its_own(make_track, make_ctx):
-    zone, parked = Zone(SQUARE, "z"), _car(make_track, 130)
-    zone.update(make_ctx([parked], frame_index=1))
-    for i, x in enumerate([60, 80, 100, 120], 2):  # it stops half behind the first
-        zone.update(make_ctx([parked, _car(make_track, x, track_id=2)], frame_index=i))
+    zone, parked = Zone(SQUARE, "z"), _car(make_track, 110)
+    zone.update(make_ctx([parked], frame_index=1, timestamp=1.0))
+    for i, x in enumerate([60, 80, 100, 120], 2):  # it drives in behind the first
+        zone.update(make_ctx([parked, _car(make_track, x, track_id=2)], i, float(i)))
     assert zone.inside == 2
+    assert zone.longest_stay == 4.0  # the first one's
     zone.update(make_ctx([_car(make_track, 250, track_id=3)], frame_index=6))  # somewhere else
     assert zone.inside == 3
 
@@ -248,6 +255,15 @@ def test_a_second_box_on_a_parked_truck_is_not_another_visit(make_track, make_ct
         ("zone_exit", 1),
     ]
     assert events[-1].data["dwell_s"] == 59
+
+
+def test_a_truck_is_still_there_when_only_its_second_box_leaves(make_track, make_ctx):
+    zone, truck = Zone(SQUARE, "z"), make_track(1, [150, 150, 210, 200], "truck")
+    zone.update(make_ctx([truck], 1))
+    for i, x in enumerate([175, 320], 2):  # the right edge of the zone is at x=300
+        second = make_track(2, [x, 150, x + 60, 200], "truck")
+        assert zone.update(make_ctx([truck, second], i)) == []
+    assert (zone.visits, zone.inside) == (1, 1)
 
 
 def test_a_car_still_parked_at_the_end_gets_its_exit(make_track, make_ctx):
@@ -291,6 +307,14 @@ def test_the_longest_stay_is_reported_not_the_last(make_track, make_ctx):
     for i, (x, seconds) in enumerate([(200, 0.0), (10, 8.0), (200, 10.0), (10, 13.0)], 1):
         zone.update(make_ctx([_car(make_track, x)], i, seconds))  # in, out, in, out
     assert zone.report().split() == ["z", "2", "visits,", "longest", "8", "s"]
+
+
+def test_the_report_includes_whoever_is_still_inside(make_track, make_ctx):
+    """Also before finish(): somebody who uses this from Python may not call it."""
+    zone = Zone(SQUARE, "z")
+    for i in range(1, 4):
+        zone.update(make_ctx([_car(make_track, 200)], i, 10.0 * i))
+    assert zone.report().split() == ["z", "1", "visit,", "longest", "20", "s"]
 
 
 def test_events_carry_the_time_they_happened(make_track, make_ctx):

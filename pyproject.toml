@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowcount"
-version = "0.5.0"
+dynamic = ["version"] # from flowcount/__init__.py
 description = "Count traffic in a video, webcam or IP camera: YOLO11 detection, tracking, counting lines, zones and a web dashboard"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -50,6 +50,9 @@ flowcount-web = "flowcount.web:main"
 
 [project.urls]
 Repository = "https://github.com/Wavy-Hec/ObjectDetection"
+
+[tool.setuptools.dynamic]
+version = { attr = "flowcount.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["flowcount*"]

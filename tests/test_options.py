@@ -1,12 +1,15 @@
 """The settings that the command line and the dashboard share."""
 
 import argparse
+import inspect
 import time
 
 import numpy as np
 import pytest
 
+from flowcount import options
 from flowcount.config import AppConfig
+from flowcount.detector import ObjectDetector
 from flowcount.options import (
     add_shared_arguments,
     build_detector,
@@ -17,6 +20,7 @@ from flowcount.options import (
     resolve_config,
 )
 from flowcount.presets import PRESETS
+from flowcount.tracker import Tracker
 
 
 @pytest.fixture
@@ -88,11 +92,9 @@ def test_an_impossible_flag_is_an_error(parse):
         parse("--confidence 35")
 
 
-def test_tracker_gets_every_setting_from_the_config(parse):
-    _, config = parse("", "tracker: {min_hits: 7, lookalikes: [cat, dog], output_coast: 4}")
-    tracker = build_tracker(config)
-    assert (tracker.min_hits, tracker.output_coast) == (7, 4)
-    assert tracker.lookalikes == {"cat", "dog"}
+def test_lookalikes_come_from_the_config(parse):
+    _, config = parse("", "tracker: {lookalikes: [cat, dog]}")
+    assert build_tracker(config).lookalikes == {"cat", "dog"}
 
 
 @pytest.mark.parametrize(("seconds", "every"), [(0.0, 1), (0.045, 2), (0.15, 3)])
@@ -119,13 +121,35 @@ def test_the_detector_gets_every_setting_from_the_config(parse):
     args, config = parse(
         "--classes car",
         "detector: {model_name: a.pt, device: cpu, min_box_size: 9, nms_iou: 0.6, "
-        "confidence_threshold: 0.4, image_size: 960}",
+        "confidence_threshold: 0.4, image_size: 960, use_half: false}",
     )
     detector = build_detector(args, config)
     assert (detector.model_name, detector.device) == ("a.pt", "cpu")
     assert (detector.min_box_size, detector.nms_iou) == (9, 0.6)
     assert (detector.conf_threshold, detector.img_size) == (0.4, 960)
-    assert detector.target_classes == {"car"}
+    assert detector.target_classes == {"car"} and not detector._use_half
+
+
+def test_a_webcam_gets_its_settings_from_the_config(parse, monkeypatch):
+    args, config = parse("", "video: {webcam_width: 640, webcam_height: 480, webcam_fps: 15}")
+    args.input, asked = "0", {}
+    monkeypatch.setattr(options, "create_video_source", lambda source, **given: asked.update(given))
+    options.open_source(args, config)
+    assert asked == {"webcam_width": 640, "webcam_height": 480, "webcam_fps": 15}
+
+
+def test_live_changes_nothing_for_a_video_file(parse, road_video, caplog):
+    args, config = parse("--live")
+    args.input = str(road_video)
+    with options.open_source(args, config) as source:
+        assert not source.is_live
+    assert "--live is for cameras" in caplog.text
+
+
+def test_segmentation_needs_another_model(parse):
+    args, config = parse()
+    args.segmentation = True
+    assert build_detector(args, config).model_name == "yolo11n-seg.pt"
 
 
 def test_the_tracker_gets_every_number_from_the_config():
@@ -133,6 +157,16 @@ def test_the_tracker_gets_every_number_from_the_config():
     settings |= {"track_high_thresh": 0.6, "track_low_thresh": 0.2, "output_coast": 4}
     tracker = build_tracker(AppConfig.from_dict({"tracker": settings}))
     assert {name: getattr(tracker, name) for name in settings} == settings
+
+
+def test_python_users_get_the_defaults_of_the_config_file():
+    """Tracker() and ObjectDetector() have to count like the commands do."""
+    given = {**vars(AppConfig().tracker), "lookalikes": tuple(AppConfig().tracker.lookalikes)}
+    assert given == {n: p.default for n, p in inspect.signature(Tracker).parameters.items()}
+    names = {"confidence_threshold": "conf_threshold", "image_size": "img_size"}
+    parameters = inspect.signature(ObjectDetector).parameters
+    for name, value in vars(AppConfig().detector).items():
+        assert parameters[names.get(name, name)].default == value, name
 
 
 def test_loading_the_model_is_not_timed():

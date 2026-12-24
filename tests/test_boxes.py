@@ -5,16 +5,17 @@ import pytest
 
 from flowcount.boxes import grow, overlap, overlaps, share_inside
 
-BOX = [0, 0, 10, 10]
+BOX = [0, 0, 20, 10]
 
 
 @pytest.mark.parametrize(
     ("other", "expected"),
     [
         (BOX, 1.0),
-        ([20, 20, 30, 30], 0.0),
-        ([5, 0, 15, 10], 50 / 150),  # shares 50 of the 150 pixels they cover together
-        ([10, 0, 20, 10], 0.0),  # touching
+        ([30, 20, 40, 30], 0.0),
+        ([10, 0, 30, 10], 100 / 300),  # shares 100 of the 300 pixels they cover together
+        ([5, 4, 8, 24], 18 / 242),
+        ([20, 0, 30, 10], 0.0),  # touching
         ([5, 5, 5, 5], 0.0),  # no size at all
     ],
 )
@@ -24,10 +25,11 @@ def test_overlap(other, expected):
 
 
 def test_share_inside():
-    place = [0, 0, 10, 10]
+    place = [0, 0, 20, 10]
     assert share_inside([0, 0, 10, 5], place) == 1
-    assert share_inside([5, 0, 15, 10], place) == 0.5
-    assert share_inside([20, 0, 30, 10], place) == 0
+    assert share_inside([10, 0, 30, 10], place) == 0.5
+    assert share_inside([5, 5, 8, 15], place) == 0.5
+    assert share_inside([30, 0, 40, 10], place) == 0
     assert share_inside([5, 5, 5, 5], place) == 0  # no area at all
 
 

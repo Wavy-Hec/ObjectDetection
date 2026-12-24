@@ -63,6 +63,9 @@ def test_save(make_track, make_ctx, tmp_path):
     assert cv2.imread(str(tmp_path / "new folder" / "map.jpg")).shape == (40, 60, 3)
     with pytest.raises(ValueError, match="cannot write a picture"):
         hm.save(tmp_path / "map.xyz")
+    (tmp_path / "folder.jpg").mkdir()
+    with pytest.raises(OSError, match="cannot write a picture"):
+        hm.save(tmp_path / "folder.jpg")
 
 
 def test_the_spot_is_where_the_vehicle_was_in_any_video_size(make_track, make_ctx):

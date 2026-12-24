@@ -35,7 +35,6 @@ class LineCrossingCounter(Analyzer):
         name: str = "line",
         classes: set[str] | None = None,
         expected_direction: str | None = None,
-        margin: float = LINE_MARGIN,
     ):
         """
         Args:
@@ -47,7 +46,6 @@ class LineCrossingCounter(Analyzer):
             expected_direction: "in" or "out". Crossings in the opposite
                 direction additionally emit a ``wrong_way`` event and turn the
                 drawn line red for a moment.
-            margin: See LINE_MARGIN.
         """
         if expected_direction not in (None, "in", "out"):
             raise ValueError("expected_direction must be 'in', 'out', or None")
@@ -58,7 +56,6 @@ class LineCrossingCounter(Analyzer):
         self.name = name
         self.classes = classes
         self.expected_direction = expected_direction
-        self.margin = margin
         # counts[direction][class_label] = n
         self.counts: dict[str, dict[str, int]] = {"in": defaultdict(int), "out": defaultdict(int)}
         self.wrong_way = 0
@@ -107,7 +104,7 @@ class LineCrossingCounter(Analyzer):
                 before = (origin, "in" if offset > 0 else "out")
                 self._last_clear[track.id] = before
             goes_back = track.id in self._counted and side != before[1]
-            enough = self._reach(track) if goes_back else self.margin * box_size(track)
+            enough = self._reach(track) if goes_back else LINE_MARGIN * box_size(track)
             if abs(distance) < enough:
                 continue  # on the line: wait until it is clearly on one side
             self._last_clear[track.id] = (center, side)
