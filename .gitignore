@@ -13,6 +13,8 @@ env/
 *.pt
 *.pth
 *.onnx
+*.engine
+*_openvino_model/
 *.weights
 
 # What FlowCount writes

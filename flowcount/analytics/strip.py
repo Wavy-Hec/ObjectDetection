@@ -1,9 +1,9 @@
 """A strip that shows everything that crossed a line, for checking a count by eye.
 
 Each frame adds one thin column: the pixels under the line at that moment. Time
-runs from left to right, so whatever drives across leaves its picture, whether
-or not YOLO noticed it. A yellow tick marks every vehicle that was counted.
-A vehicle without a tick was missed; a tick without a vehicle is a false count.
+runs from left to right, so every vehicle that drives across can be seen, even if
+YOLO didn't detect it. A yellow tick marks every vehicle that was counted.
+A vehicle without a tick was missed. A tick without a vehicle is a false count.
 """
 
 from __future__ import annotations
@@ -20,19 +20,19 @@ class LineStrip(Analyzer):
     WIDTH = 1800  # of the picture; longer videos continue on the next row
     MIN_WIDTH = 400  # enough for the label
     HEIGHT = 170  # of one row: the line itself, from one end to the other
-    MARGIN = 30  # above each row, for the ticks and the time
-    STRETCH = 4  # pixels per frame, or vehicles look squeezed
-    MAX_ROWS = 60  # a quarter of an hour at 30 fps; after that the strip is full
+    MARGIN = 30  # above each row, for the ticks
+    STRETCH = 4  # pixels per frame; with fewer, vehicles look squeezed
+    MAX_ROWS = 60  # 15 minutes at 30 fps; after that the strip is full
 
     def __init__(self, line: LineCrossingCounter, rows: int = MAX_ROWS):
         """
         Args:
             line: The counting line to watch. Update it before this.
-            rows: How long the strip may get. Later frames are left out.
+            rows: The most rows the strip may have. Later frames are left out.
         """
         self.line = line
         self.frames_per_row = self.WIDTH // self.STRETCH
-        self.room = rows * self.frames_per_row
+        self.max_columns = rows * self.frames_per_row
         self.columns: list[np.ndarray] = []
         self.times: list[float] = []
         self.counted_at: list[int] = []  # frame numbers, counted from 0
@@ -40,7 +40,7 @@ class LineStrip(Analyzer):
 
     @property
     def is_full(self) -> bool:
-        return len(self.columns) >= self.room
+        return len(self.columns) >= self.max_columns
 
     @property
     def seconds(self) -> float:
@@ -51,7 +51,7 @@ class LineStrip(Analyzer):
         if ctx.frame is None or self.is_full:
             return []
         (x1, y1), (x2, y2) = self.line.p1, self.line.p2
-        if (x1, y1) > (x2, y2):  # always the same way round, whichever side is "in"
+        if (x1, y1) > (x2, y2):  # so that the picture doesn't depend on which side is "in"
             x1, y1, x2, y2 = x2, y2, x1, y1
         xs = np.linspace(x1, x2, self.HEIGHT, dtype=np.float32)[:, None]
         ys = np.linspace(y1, y2, self.HEIGHT, dtype=np.float32)[:, None]

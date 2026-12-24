@@ -13,6 +13,7 @@ import sqlite3
 import time
 from pathlib import Path
 
+from ..files import check_writable
 from .base import Event, FrameContext
 
 logger = logging.getLogger(__name__)
@@ -59,9 +60,8 @@ class CSVExporter:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.events_path = self.path.with_name(f"{self.path.name.removesuffix('.csv')}_events.csv")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        for file in self.files:  # can both be written? "a" empties nothing yet
-            open(file, "a").close()
+        for file in self.files:  # check both, because opening one empties it
+            check_writable(file)
         self._tracks_file = open(self.path, "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._events_file = open(self.events_path, "w", newline="", encoding="utf-8")  # noqa: SIM115
         self._tracks = csv.writer(self._tracks_file)
@@ -87,13 +87,13 @@ class CSVExporter:
                 [f"{e.timestamp:.3f}", e.frame_index, e.kind, e.track_id, e.class_label]
                 + [where, e.data.get("direction"), e.data.get("dwell_s")]
             )
-        self._events_file.flush()  # the counts must survive a crash
+        self._events_file.flush()  # write to disk now, in case the program crashes
 
     def close(self) -> None:
         self._tracks_file.close()
         self._events_file.close()
 
-    discard = close  # the next run into these files replaces them anyway
+    discard = close  # the next run with this name replaces the files
 
 
 class SQLiteExporter:
@@ -104,11 +104,12 @@ class SQLiteExporter:
     the same time.
     """
 
-    # Rows are written together, every so many frames; events are written at once.
+    # Frames between two writes to the database. Events are written at once, in case the
+    # program crashes.
     SAVE_EVERY = 50
 
-    # How long to wait while another program is writing to the database. After
-    # that the rows are kept, and written the next time.
+    # Seconds to wait while another program is writing to the database. After that the rows
+    # are kept, and written the next time.
     PATIENCE_S = 5.0
 
     EVENT_COLUMNS = {
@@ -125,6 +126,16 @@ class SQLiteExporter:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # The dashboard opens this on one thread and writes from another.
         self.conn = sqlite3.connect(self.path, timeout=self.PATIENCE_S, check_same_thread=False)
+        try:
+            self.run_id = self._start_run(source)
+        except sqlite3.Error:  # not a database, for example
+            self.conn.close()
+            raise
+        self._waiting: list[tuple[str, list[tuple]]] = []  # (table, rows), not yet written
+        self._frames = 0
+
+    def _start_run(self, source: str) -> int | None:
+        """Create what is missing in the database, and add this run. Returns its id."""
         with self.conn:
             self.conn.execute(
                 "CREATE TABLE IF NOT EXISTS runs "
@@ -135,9 +146,7 @@ class SQLiteExporter:
             run = self.conn.execute(
                 "INSERT INTO runs (source, started) VALUES (?, ?)", (source, time.time())
             )
-        self.run_id = run.lastrowid
-        self._waiting: list[tuple[str, list[tuple]]] = []  # (table, rows), not yet written
-        self._frames = 0
+        return run.lastrowid
 
     def _prepare(self, table: str, columns: dict[str, str]) -> None:
         """Create a table, or add the columns that a database from an older version lacks."""
@@ -164,21 +173,24 @@ class SQLiteExporter:
             for e in events
         ]
         self._waiting.append(("events", rows))
-        self._save_or_wait()  # the counts must survive a crash
+        self._save_or_wait()
 
     def _save_or_wait(self) -> None:
         try:
             self._save()
-            patience = self.PATIENCE_S
+            self._set_patience(self.PATIENCE_S)
         except sqlite3.OperationalError as problem:
             if "locked" not in str(problem):  # a full disk, for example
                 raise
-            logger.warning("%s is in use elsewhere. Trying again later", self.path)
-            patience = 0  # waiting holds up the counting, so do that only once
-        self.conn.execute(f"PRAGMA busy_timeout = {patience * 1000:.0f}")
+            logger.warning("Another program is writing to %s. Trying again later", self.path)
+            self._set_patience(0)  # waiting holds up the counting, so do that only once
+
+    def _set_patience(self, seconds: float) -> None:
+        """How long SQLite waits when another program is writing."""
+        self.conn.execute(f"PRAGMA busy_timeout = {seconds * 1000:.0f}")
 
     def _save(self) -> None:
-        """Write what is waiting in one go: others are locked out only for that moment."""
+        """Write all waiting rows in one transaction, so others are locked out only briefly."""
         columns = {"tracks": TRACK_COLUMNS, "events": self.EVENT_COLUMNS}
         with self.conn:
             for table, rows in self._waiting:
@@ -189,7 +201,7 @@ class SQLiteExporter:
         self._waiting.clear()
 
     def close(self) -> None:
-        self.conn.execute(f"PRAGMA busy_timeout = {self.PATIENCE_S * 1000:.0f}")
+        self._set_patience(self.PATIENCE_S)
         self._save()
         self.conn.close()
 

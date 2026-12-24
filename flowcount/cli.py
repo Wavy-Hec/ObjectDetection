@@ -10,6 +10,7 @@ import signal
 import sqlite3
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -24,18 +25,22 @@ from .analytics import (
     LineCrossingCounter,
     LineStrip,
 )
-from .analytics.base import check_picture_name, how_long, save_picture
+from .analytics.base import how_long
 from .config import AppConfig
-from .layout import Layout
+from .files import check_picture_name, check_writable, save_picture
+from .layout import ZONE_ALERTS, Layout
+from .learning import FEWEST_VEHICLES, LayoutLearner, picture_of
 from .logging_config import setup_logging
 from .options import (
     add_shared_arguments,
+    add_webhook_argument,
     build_detector,
     build_tracker,
-    is_same_file,
+    check_outputs,
+    ended_early,
+    measure_detect_every,
     open_exporters,
     open_source,
-    pick_detect_every,
     resolve_config,
     usual_layout,
 )
@@ -49,19 +54,32 @@ logger = logging.getLogger(__name__)
 # Seconds between progress messages.
 PROGRESS_EVERY_S = 5.0
 
+# --stalled, --intrusion and --debris without a number mean this many seconds.
+STALLED_AFTER_S = 10.0
+INTRUSION_AFTER_S = 1.5
+DEBRIS_AFTER_S = 30.0
+
+# The strips of all lines go into one picture, and a .jpg can't be higher than 65,535 pixels.
+MAX_STRIP_ROWS = 300
+
+# Seconds to wait before asking a lost camera for a frame again.
+LOST_CAMERA_WAIT_S = 1.0
+
 
 def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="flowcount",
+        usage="flowcount --input VIDEO [options]",
         description="Count traffic in a video, webcam or IP camera.",
-        epilog="Defaults are in config.yaml. In the window: q quits, p pauses, s saves a picture.",
+        epilog="A config.yaml in the current folder changes the defaults. "
+        "In the window: q quits, p pauses, s saves a picture.",
     )
     parser.add_argument(
         "--input",
         "-i",
         required=True,
-        help="a video file, 0 for a webcam, rtsp://..., or the word sample for the clip that "
-        "comes with FlowCount",
+        metavar="VIDEO",
+        help="a video file, 0 for a webcam, an rtsp:// address, or 'sample' for the included clip",
     )
 
     group = parser.add_argument_group("what to count")
@@ -70,14 +88,13 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         action="append",
         default=[],
         metavar="X1,Y1,X2,Y2",
-        help="count what crosses this line, in pixels or percent: 0,50%%,100%%,50%% goes across "
-        "the middle. Standing on the first point and looking at the second, crossing to your "
-        "right is 'in'. Can be repeated",
+        help="count what crosses this line, in pixels or percent, for example 0,50%%,100%%,50%%. "
+        "'in' is to the right, seen from the first point toward the second. Can be repeated",
     )
     group.add_argument(
         "--expect-direction",
         choices=["in", "out"],
-        help="alert on anything that crosses a --count-line the other way; goes for all of them",
+        help="alert on anything that crosses the other way (applies to every --count-line)",
     )
     group.add_argument(
         "--zone",
@@ -90,12 +107,39 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         "--dwell",
         type=float,
         metavar="SECONDS",
-        help="alert on anything that stays in a --zone this long; goes for all of them",
+        help="alert on anything that stays in a zone this long (applies to every --zone)",
+    )
+    group.add_argument(
+        "--stalled",
+        type=float,
+        nargs="?",
+        const=STALLED_AFTER_S,
+        metavar="SECONDS",
+        help="alert on vehicles that stand still in a zone this long "
+        f"(applies to every --zone; {STALLED_AFTER_S:g} without a number)",
+    )
+    group.add_argument(
+        "--intrusion",
+        type=float,
+        nargs="?",
+        const=INTRUSION_AFTER_S,
+        metavar="SECONDS",
+        help="alert on people who are in a zone this long "
+        f"(applies to every --zone; {INTRUSION_AFTER_S:g} without a number)",
+    )
+    group.add_argument(
+        "--debris",
+        type=float,
+        nargs="?",
+        const=DEBRIS_AFTER_S,
+        metavar="SECONDS",
+        help="alert on things that lie in a zone this long, such as a lost load "
+        f"(applies to every --zone; {DEBRIS_AFTER_S:g} without a number)",
     )
     group.add_argument(
         "--layout",
         metavar="FILE",
-        help="lines and zones drawn in the dashboard (default: those drawn for this video)",
+        help="lines and zones from a file (default: those drawn for this video in the dashboard)",
     )
 
     group = parser.add_argument_group("what to save")
@@ -107,24 +151,27 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         nargs="?",
         const="heatmap.jpg",
         metavar="FILE",
-        help="a picture of where vehicles spend their time (default name: heatmap.jpg)",
+        help="a picture of where vehicles spend their time (heatmap.jpg without a name)",
     )
     group.add_argument(
         "--strip",
         metavar="FILE",
-        help="a picture of everything that crossed the line, to check the count by eye",
+        help="a picture of everything that crossed the lines, to check the count by eye",
+    )
+    group.add_argument(
+        "--learn-layout",
+        metavar="FILE",
+        help="propose a counting line for each direction, from where vehicles drive: a layout "
+        "(.yaml) and a picture of it",
     )
     clips = group.add_mutually_exclusive_group()
     clips.add_argument(
         "--record-events",
         metavar="DIR",
-        help="short clips of what happens; events close together share one",
+        help="a short video clip of every event; events close together share one",
     )
-    clips.add_argument(
-        "--record-alerts",
-        metavar="DIR",
-        help="the same, but only for wrong-way drivers and long stays",
-    )
+    clips.add_argument("--record-alerts", metavar="DIR", help="the same, but only for alerts")
+    add_webhook_argument(group)
 
     group = parser.add_argument_group("picture")
     group.add_argument("--no-display", action="store_true", help="don't open a window")
@@ -143,57 +190,89 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.expect_direction and not args.count_line:
         parser.error("--expect-direction needs a --count-line")
-    if args.dwell and not args.zone:
-        parser.error("--dwell needs a --zone")
+    for alert in ZONE_ALERTS:
+        if getattr(args, alert) and not args.zone:
+            parser.error(f"--{alert} needs a --zone")
     return args
 
 
 def parse_points(text: str, width: int, height: int) -> list[list[float]]:
-    """Read "0,50%,1280,360" as points; percentages are of the width or the height."""
+    """Read "0,50%,1280,360" as points. Percentages are of the width or the height."""
     numbers = []
     for i, part in enumerate(text.split(",")):
-        size = height if i % 2 else width
+        part = part.strip()
         try:
-            number = float(part.strip().removesuffix("%"))
+            number = float(part.removesuffix("%"))
         except ValueError:
             raise ValueError(f"{part!r} in {text!r} is not a number") from None
-        numbers.append(number * size / 100 if part.strip().endswith("%") else number)
+        if part.endswith("%"):
+            size = width if i % 2 == 0 else height
+            number = number * size / 100
+        numbers.append(number)
     if len(numbers) % 2:
         raise ValueError(f"{text!r} should be pairs of x,y, but has {len(numbers)} numbers")
-    return [[x, y] for x, y in zip(numbers[::2], numbers[1::2], strict=True)]
+    return [[numbers[i], numbers[i + 1]] for i in range(0, len(numbers), 2)]
 
 
 def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
-    """Lines and zones from --layout, --count-line and --zone; without any, the usual ones."""
+    """Lines and zones from --layout, --count-line and --zone, or the usual ones without these."""
     if not (args.layout or args.count_line or args.zone):
         return usual_layout(args, source)
     width, height = source.width, source.height
     start = Layout.load(args.layout) if args.layout else Layout((width, height))
+    # As a dict, so that from_dict() checks the new lines and zones and names them.
     data = start.scaled_to(width, height).to_dict()
     for text in args.count_line:
         points = parse_points(text, width, height)
         data["lines"].append({"points": points, "expect": args.expect_direction})
+    alerts = {alert: getattr(args, alert) for alert in ZONE_ALERTS}
     for text in args.zone:
-        data["zones"].append({"points": parse_points(text, width, height), "dwell": args.dwell})
+        data["zones"].append({"points": parse_points(text, width, height), **alerts})
     return Layout.from_dict(data)
 
 
-def check_options_make_sense(args: argparse.Namespace, layout: Layout, output: str | None) -> None:
-    """Stop now if the options can't work, and not after the whole video."""
+def check_options(args: argparse.Namespace, layout: Layout, output: str | None) -> None:
+    """Raise ValueError if the options can't work with this video and layout."""
+    learned = picture_of(args.learn_layout) if args.learn_layout else None
+    outputs = (output, args.export_csv, args.export_db, args.heatmap, args.strip, learned)
+    check_outputs(args.input, outputs)
     if output and not output.lower().endswith((".mp4", ".avi", ".mkv", ".mov")):
         raise ValueError(f"cannot write video to {output} (use a name ending in .mp4)")
     for path in (args.heatmap, args.strip):
         if path:
             check_picture_name(path)
+    if args.learn_layout:
+        if not args.learn_layout.lower().endswith((".yaml", ".yml")):
+            raise ValueError(
+                f"cannot write a layout to {args.learn_layout} (use a name ending in .yaml)"
+            )
+        for file in (Path(args.learn_layout), learned):
+            if file and file.exists():
+                raise ValueError(f"{file} exists already. Choose another name for --learn-layout")
     if not (layout.lines or layout.zones):
         raise ValueError("nothing to count: the layout has no lines and no zones")
     if args.strip and not layout.lines:
         raise ValueError("--strip needs a counting line")
-    alerts = [line.expect for line in layout.lines] + [zone.dwell for zone in layout.zones]
-    if args.record_alerts and not any(alerts):
-        raise ValueError(
-            "--record-alerts needs something to alert on: --expect-direction or --dwell"
-        )
+
+    alerts = [line.expect for line in layout.lines]
+    alerts += [getattr(zone, alert) for zone in layout.zones for alert in ZONE_ALERTS]
+    for option in ("record_alerts", "alert_webhook"):
+        if getattr(args, option) and not any(alerts):
+            raise ValueError(
+                f"--{option.replace('_', '-')} needs something to alert on: "
+                "--expect-direction, --dwell, --stalled, --intrusion or --debris"
+            )
+
+
+def choose_detect_every(args: argparse.Namespace, detector, source: VideoSource) -> int:
+    """Run YOLO on every Nth frame: this returns N, as given or measured for --live."""
+    if args.detect_every:
+        return args.detect_every
+    if args.live and source.is_live:
+        ok, frame = source.read()
+        if ok:
+            return measure_detect_every(detector, frame, source.fps)
+    return 1
 
 
 def build_analytics(
@@ -204,9 +283,10 @@ def build_analytics(
         analyzers.append(HeatmapAccumulator())
     if args.strip:
         lines = [a for a in analyzers if isinstance(a, LineCrossingCounter)]
-        # They go into one picture, and a .jpg can't be higher than 65,535 pixels.
-        rows = min(LineStrip.MAX_ROWS, 300 // len(lines))
+        rows = min(LineStrip.MAX_ROWS, MAX_STRIP_ROWS // len(lines))
         analyzers += [LineStrip(line, rows) for line in lines]
+    if args.learn_layout:
+        analyzers.append(LayoutLearner())
     recorder = None
     if folder := args.record_alerts or args.record_events:
         recorder = EventClipRecorder(
@@ -223,74 +303,72 @@ class Window:
     """The picture on screen, and its keys: q or Esc quits, p pauses, s saves a picture."""
 
     TITLE = "FlowCount"
+    QUIT_KEYS = (ord("q"), 27)  # 27 is Esc
 
     def __init__(self):
         cv2.namedWindow(self.TITLE, cv2.WINDOW_NORMAL)
 
     @staticmethod
     def is_possible() -> bool:
-        """Without a screen OpenCV doesn't raise an error on Linux, it ends the program."""
+        """False without a screen. On Linux, OpenCV would then end the program."""
         if not sys.platform.startswith("linux"):
             return True
         return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
 
     def show(self, frame: np.ndarray, status: str) -> bool:
-        """Show one frame. Waits here while paused. False means quit."""
+        """Show one frame, and wait here while paused. False means quit."""
         view = frame.copy()
         Canvas(view).label(status, [(12, 12)])
         cv2.imshow(self.TITLE, view)
-        key = cv2.waitKey(1) & 0xFF
+        key = self._pressed_key()
         if key == ord("p"):
-            Canvas(view).label("Paused. Press p to go on", [(12, 12)])
+            Canvas(view).label("Paused. Press p to continue", [(12, 12)])
             cv2.imshow(self.TITLE, view)
-            while (key := cv2.waitKey(100) & 0xFF) not in (ord("p"), ord("q"), 27):
-                pass
+            key = self._pressed_key(100)
+            while key != ord("p") and key not in self.QUIT_KEYS:
+                key = self._pressed_key(100)
         if key == ord("s"):
-            now = time.time_ns() // 1_000_000  # milliseconds
-            name = f"flowcount_{time.strftime('%Y%m%d_%H%M%S')}_{now % 1000:03}.jpg"
+            name = f"flowcount_{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
             saved = cv2.imwrite(name, frame)
             logger.info("Saved %s" if saved else "Could not save %s", name)
-        return key not in (ord("q"), 27)
+        return key not in self.QUIT_KEYS
 
     def wait(self, seconds: float) -> bool:
-        """Keep the window alive while there is nothing new to show. False means quit."""
-        return cv2.waitKey(int(seconds * 1000)) & 0xFF not in (ord("q"), 27)
+        """Keep the window responsive while there is no new frame. False means quit."""
+        return self._pressed_key(int(seconds * 1000)) not in self.QUIT_KEYS
+
+    @staticmethod
+    def _pressed_key(milliseconds: int = 1) -> int:
+        """The key that is pressed within this time, or 255."""
+        return cv2.waitKey(milliseconds) & 0xFF
 
     def close(self) -> None:
         cv2.destroyAllWindows()
 
 
+def open_window(args: argparse.Namespace, config: AppConfig) -> Window | None:
+    if args.no_display or not config.video.display:
+        return None
+    if not Window.is_possible():
+        logger.warning("No screen found, so there is no window. --no-display hides this message")
+        return None
+    return Window()
+
+
 def run(args: argparse.Namespace) -> None:
     config = resolve_config(args)
     output = args.output or config.video.output_path
-    for path in (output, args.export_csv, args.export_db, args.heatmap, args.strip):
-        if path and is_same_file(path, args.input):
-            raise ValueError(f"{path} is the input video itself, and would be overwritten")
-
-    source = open_source(args, config)
-    with source:
-        # Everything that can go wrong comes before the first output is opened,
-        # so that a typo can't empty the results of an earlier run.
+    with open_source(args, config) as source:
+        # Check everything before opening an output file, because opening one empties it.
         layout = choose_layout(args, source)
-        check_options_make_sense(args, layout, output)
+        check_options(args, layout, output)
         detector = build_detector(args, config)
         detector.load()
-        every = args.detect_every or 1
-        if args.live and source.is_live and not args.detect_every:
-            ok, frame = source.read()
-            every = pick_detect_every(detector, frame, source.fps) if ok else 1
+        detect_every = choose_detect_every(args, detector, source)
+        window = open_window(args, config)
+        if output:
+            check_writable(output)
 
-        window = None
-        if config.video.display and not args.no_display:
-            if Window.is_possible():
-                window = Window()
-            else:
-                logger.warning("There is no screen, so no window. (--no-display hides this)")
-        if output:  # opened to add to it: finds a wrong folder, and keeps what is in the file
-            Path(output).parent.mkdir(parents=True, exist_ok=True)
-            open(output, "ab").close()
-            if not os.path.getsize(output):
-                os.remove(output)
         analytics = build_analytics(args, config, source, layout)
         writer = VideoWriter(output, source.fps, (source.width, source.height)) if output else None
         pipeline = Pipeline(
@@ -299,22 +377,22 @@ def run(args: argparse.Namespace) -> None:
             analytics_manager=analytics,
             show_trails=args.trails or config.visualization.show_trails,
             show_speed=args.show_speed,
-            detect_every=every,
+            detect_every=detect_every,
         )
-        frames, seconds = 0, 0.0
+        started = time.monotonic()
         try:
-            frames, seconds = watch(
-                source, pipeline, window, writer, analytics.recorder, config.video.fps_limit
-            )
+            watch(source, pipeline, window, writer, config.video.fps_limit)
+        except KeyboardInterrupt:
+            logger.info("Stopped")
         finally:
-            if writer and not analytics.attempt(writer.close):
-                writer = None
+            seconds = time.monotonic() - started
             if window:
                 window.close()
+            if writer and not analytics.attempt(writer.close):
+                writer = None
             analytics.finish()
-            print_summary(analytics, writer, frames, seconds)
-            # After the totals: nothing that goes wrong with a picture can cost them.
-            save_pictures(args, analytics.analyzers)
+            print_summary(analytics, writer, pipeline.frame_index, seconds)
+            save_pictures(args, analytics.analyzers)  # last, so an error here can't lose the totals
         if analytics.problems:
             raise analytics.problems[0]
 
@@ -324,65 +402,56 @@ def watch(
     pipeline: Pipeline,
     window: Window | None,
     writer: VideoWriter | None,
-    recorder: EventClipRecorder | None,
     fps_limit: float | None,
-) -> tuple[int, float]:
-    """Process frames until the video ends or someone stops it.
+) -> None:
+    """Process frames until the video ends or the window is closed with q."""
+    # Drawing takes longer than tracking and counting, so skip it if nothing shows the result.
+    draw = bool(window or writer or pipeline.analytics_manager.recorder)
+    camera_is_lost = False
+    last_message = time.monotonic()
+    while True:
+        frame_started = time.monotonic()
+        _, frame = source.read()
+        if frame is None and not source.is_live:
+            check_the_end(source, pipeline.frame_index)
+            return
+        if frame is None:
+            if not camera_is_lost:
+                logger.warning("No picture from %s. Trying until it is back", source.name)
+            camera_is_lost = True
+            if window is None:
+                time.sleep(LOST_CAMERA_WAIT_S)
+            elif not window.wait(LOST_CAMERA_WAIT_S):
+                return
+            continue
+        camera_is_lost = False
 
-    Returns how many frames, and how many seconds that took.
-    """
-    frames, camera_is_down, reached_the_end = 0, False, False
-    started = last_message = time.monotonic()
-    # Drawing is the slowest part after YOLO, so skip it when nobody will see it.
-    draw = bool(window or writer or recorder)
-    try:
-        while True:
-            frame_started = time.monotonic()
-            ok, frame = source.read()
-            if not ok or frame is None:
-                if not source.is_live:
-                    reached_the_end = True
-                    break
-                if not camera_is_down:
-                    logger.warning("No picture from %s. Trying until it is back", source.name)
-                camera_is_down = True
-                if window and not window.wait(1.0):
-                    break
-                if not window:
-                    time.sleep(1.0)
-                continue
-            camera_is_down = False
-            frames += 1
+        result = pipeline.process_frame(frame, annotate=draw, timestamp=source.timestamp)
+        if writer:
+            writer.write(result.frame, source.timestamp)
+        status = f"{result.fps:.0f} fps   {len(result.tracks)} in view"
+        if window and not window.show(result.frame, status):
+            return
 
-            result = pipeline.process_frame(frame, annotate=draw, timestamp=source.timestamp)
-            if writer:
-                writer.write(result.frame, source.timestamp)
-            status = f"{result.fps:.0f} fps   {len(result.tracks)} in view"
-            if window and not window.show(result.frame, status):
-                break
+        now = time.monotonic()
+        if now - last_message > PROGRESS_EVERY_S:
+            last_message = now
+            total = f" of {source.total_frames:,}" if source.total_frames else ""
+            logger.info("%s%s frames, %.0f fps", f"{result.frame_index:,}", total, result.fps)
+        if fps_limit:
+            time.sleep(max(0.0, 1 / fps_limit - (now - frame_started)))
 
-            now = time.monotonic()
-            if now - last_message > PROGRESS_EVERY_S:
-                last_message = now
-                share = f" of {source.total_frames:,}" if source.total_frames else ""
-                logger.info("%s%s frames, %.0f fps", f"{frames:,}", share, result.fps)
-            if fps_limit:
-                time.sleep(max(0.0, 1 / fps_limit - (now - frame_started)))
-    except KeyboardInterrupt:
-        logger.info("Stopped")
-    if reached_the_end and not frames:
+
+def check_the_end(source: VideoSource, frames: int) -> None:
+    """Raise OSError if a video had no frames, and warn if it ended too early."""
+    if not frames:
         raise OSError(f"no picture in {source.name} can be read. It may be damaged")
-    if reached_the_end:
-        # In seconds, because phones and screen recorders leave out frames.
-        length = source.total_frames / source.fps
-        if source.timestamp + 1 / source.fps < 0.9 * length:
-            ended, whole = how_long(source.timestamp), how_long(length)
-            logger.warning("%s ended after %s of %s; it may be damaged", source.name, ended, whole)
-    return frames, time.monotonic() - started
+    if problem := ended_early(source):
+        logger.warning(problem)
 
 
-def say(text: str) -> None:
-    """Print, if there is still somewhere to print to: the terminal may have been closed."""
+def print_safely(text: str) -> None:
+    """Print, or do nothing if the terminal has been closed."""
     with contextlib.suppress(OSError):
         print(text, flush=True)
 
@@ -390,38 +459,74 @@ def say(text: str) -> None:
 def print_summary(
     analytics: AnalyticsManager, writer: VideoWriter | None, frames: int, seconds: float
 ) -> None:
-    """The totals, and the files that were saved along the way."""
-    say(f"\n{analytics.report()}\n")
-    if seconds:
-        say(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
+    """Print the totals, and the files that were saved along the way."""
+    print_safely(f"\n{analytics.report()}\n")
+    if frames:
+        print_safely(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
 
     if writer and writer.frames_written:
-        say(f"Saved {writer.path}")
+        print_safely(f"Saved {writer.path}")
     for exporter in analytics.exporters:
         for path in exporter.files:
-            say(f"Saved {path}")
+            print_safely(f"Saved {path}")
     for path in analytics.recorder.clips if analytics.recorder else []:
-        say(f"Saved {path}")
+        print_safely(f"Saved {path}")
 
 
 def save_pictures(args: argparse.Namespace, analyzers: list[Analyzer]) -> None:
-    """The heatmap and the strip, which are only complete at the end."""
+    """Save the heatmap, the strip and the proposed lines, which are only complete at the end."""
     for analyzer in analyzers:
         if isinstance(analyzer, HeatmapAccumulator):
-            saved = analyzer.save(args.heatmap)
-            nothing = "No heatmap saved, because no vehicle was seen"
-            say(f"Saved {args.heatmap}" if saved else nothing)
+            if analyzer.save(args.heatmap):
+                print_safely(f"Saved {args.heatmap}")
+            else:
+                print_safely("No heatmap saved, because no vehicle was seen")
+        if isinstance(analyzer, LayoutLearner):
+            files = analyzer.save(args.learn_layout)
+            for file in files:
+                print_safely(f"Saved {file}")
+            if not files:
+                print_safely(
+                    f"No line proposed: fewer than {FEWEST_VEHICLES} vehicles drove one way"
+                )
     strips = [a for a in analyzers if isinstance(a, LineStrip) and a.columns]
     if strips:
         save_picture(args.strip, np.concatenate([strip.render() for strip in strips]))
         full = f" (it shows the first {how_long(strips[0].seconds)})" if strips[0].is_full else ""
-        say(f"Saved {args.strip}{full}")
+        print_safely(f"Saved {args.strip}{full}")
+
+
+def run_until_stopped(args: argparse.Namespace) -> None:
+    """Run, and save everything even if the program is stopped early.
+
+    Ctrl+C sends the signal SIGINT, `kill` sends SIGTERM, and a closed terminal SIGHUP.
+    Each of them raises KeyboardInterrupt, which ends the video, and run() then saves the
+    results. People often press Ctrl+C twice, so the second one is ignored. The third one
+    also stops the saving.
+
+    `nohup flowcount ...` keeps running after the terminal is closed. It starts the program
+    with SIGHUP ignored, and that must stay so.
+    """
+    received: list[int] = []
+
+    def stop(signum, frame) -> None:
+        received.append(signum)
+        if len(received) != 2:
+            raise KeyboardInterrupt
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)  # Windows has no SIGHUP
+        if number and signal.getsignal(number) != signal.SIG_IGN:
+            signal.signal(number, stop)
+    # Without a frame there is nothing to save, so run() doesn't catch it before the first one.
+    with contextlib.suppress(KeyboardInterrupt):
+        run(args)
+    if received:
+        end_by(received[0])
 
 
 def end_by(signum: int) -> None:
-    """End the way a stopped program should. A shell then also stops a loop over many videos."""
-    with contextlib.suppress(OSError):
-        sys.stdout.flush()
+    """End the program with this signal. A shell only stops a loop over many videos then."""
     signal.signal(signum, signal.SIG_DFL)
     signal.raise_signal(signum)
 
@@ -429,32 +534,12 @@ def end_by(signum: int) -> None:
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(argv)
     setup_logging(args.log_level)
-    if hasattr(sys.stdout, "reconfigure"):  # a name Windows can't print must not cost the totals
+    if hasattr(sys.stdout, "reconfigure"):
+        # Windows terminals can't print every character. Print "?" for those.
         sys.stdout.reconfigure(errors="replace")
-
-    # Ctrl+C, `kill`, a shutdown and a closed terminal all save everything first.
-    stopped_by: list[int] = []
-
-    def stop(signum, frame) -> None:
-        stopped_by.append(signum)
-        if len(stopped_by) != 2:  # a second Ctrl+C must not interrupt the saving; a third one may
-            raise KeyboardInterrupt
-
-    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
-        number = getattr(signal, name, None)  # Windows has no SIGHUP
-        if number and signal.getsignal(number) != signal.SIG_IGN:  # nohup ignores it, so do we
-            signal.signal(number, stop)
     try:
-        run(args)
+        run_until_stopped(args)
     except (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error) as problem:
         print(f"flowcount: {problem}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        pass  # stopped before the first frame, so there is nothing to save
-    if stopped_by:
-        end_by(stopped_by[0])
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

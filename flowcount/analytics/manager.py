@@ -9,7 +9,7 @@ from collections.abc import Callable, Sequence
 import numpy as np
 
 from ..visualization import Canvas
-from .base import Analyzer, Event, FrameContext
+from .base import ENDED_BY_EXIT, Analyzer, Event, FrameContext
 from .recorder import EventClipRecorder
 
 logger = logging.getLogger(__name__)
@@ -42,37 +42,38 @@ class AnalyticsManager:
     @staticmethod
     def _log(events: list[Event]) -> None:
         for event in events:
-            logger.info("%s", event.summary())
+            if event.kind not in ENDED_BY_EXIT:
+                logger.info("%s", event.summary())
 
     def draw(self, canvas: Canvas) -> None:
         for analyzer in self.analyzers:
             analyzer.draw(canvas)
 
     def record(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
-        """Offer the finished picture to the clip recorder."""
+        """Give the clip recorder a frame with everything drawn on it."""
         if self.recorder is not None:
             self.recorder.process(frame, events, timestamp)
 
     def replace(self, analyzers: Sequence[Analyzer]) -> list[Event]:
-        """Go on with these instead, and close the visits in zones that are gone."""
+        """Use these analyzers from now on, and end what was going on in the others."""
         gone = [analyzer for analyzer in self.analyzers if analyzer not in analyzers]
         self.analyzers = list(analyzers)
-        events = [event for analyzer in gone for event in analyzer.finish()]
+        events = [event for analyzer in gone for event in analyzer.remove()]
         self._log(events)
         for exporter in self.exporters:
             exporter.write_events(events)
         return events
 
     def finish(self) -> list[Event]:
-        """Call once at the end: closes open zone visits, files and clips.
+        """Close all visits, files and clips. Call this once at the end.
 
-        If the disk is full, the rest is still finished. ``problems`` says what went
+        If one file can't be finished, the others still are. ``problems`` then says what went
         wrong, and ``exporters`` keeps only those whose files are complete.
         """
         events = [event for analyzer in self.analyzers for event in analyzer.finish()]
         self._log(events)
         complete = []
-        for exporter in self.exporters:  # one by one: the disk of only one of them may be full
+        for exporter in self.exporters:
             is_written = not events or self.attempt(exporter.write_events, events)
             if self.attempt(exporter.close) and is_written:
                 complete.append(exporter)
@@ -82,7 +83,7 @@ class AnalyticsManager:
         return events
 
     def attempt(self, step: Callable[..., None], *arguments) -> bool:
-        """Do one step of the saving. If it fails, note why, so that the rest can go on."""
+        """Do one step of the saving. If it fails, add the error to ``problems``."""
         try:
             step(*arguments)
         except (OSError, sqlite3.Error) as problem:
@@ -92,11 +93,11 @@ class AnalyticsManager:
         return True
 
     def discard(self) -> None:
-        """Stop without keeping this run: the numbers of half a video would be wrong."""
+        """Stop, and don't keep what was saved of this run."""
         for exporter in self.exporters:
             exporter.discard()
 
     def report(self) -> str:
-        """What was counted, as text for the end of a run."""
+        """The reports of all analyzers, for the end of a run."""
         parts = [analyzer.report() for analyzer in self.analyzers]
         return "\n\n".join(part for part in parts if part)

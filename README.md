@@ -1,6 +1,8 @@
 # FlowCount
 
-Counts traffic in a video, from a webcam or from an IP camera. It finds vehicles with YOLO11, follows each one, and counts it when it crosses a line. It can also report wrong-way drivers, time how long vehicles stay in an area, and show where they spend their time.
+[![CI](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml/badge.svg)](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml)
+
+FlowCount counts traffic in a video file or from a webcam or IP camera. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
 
 ![A highway with cars in white boxes. Two yellow lines count them as they cross.](assets/i580.webp)
 
@@ -17,7 +19,7 @@ python3 -m venv .venv
 source .venv/bin/activate        # on Windows: .venv\Scripts\activate
 ```
 
-If you use Linux and have no NVIDIA card, install the small version of PyTorch now. Otherwise the next step downloads about 3 GB, because PyTorch brings everything for NVIDIA cards with it:
+On Linux without an NVIDIA card, install the small version of PyTorch first. It saves a download of about 3 GB:
 
 ```bash
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
@@ -29,7 +31,7 @@ Then install FlowCount:
 pip install -e ".[yolo,web]"
 ```
 
-In a new terminal, run the `activate` line again before you use FlowCount.
+If you use conda, `conda env create -f environment.yml` installs all of this into an environment called `flowcount`. It also runs [in Docker](docs/docker.md), and there are untested notes for an [NVIDIA Jetson](docs/jetson.md).
 
 ## Try it
 
@@ -39,7 +41,7 @@ The clip above comes with FlowCount. Its name is `sample`:
 flowcount --input sample
 ```
 
-The video plays in a window while it is counted. At the end you get the totals:
+It plays in a window while it is counted. `q` quits, `p` pauses and `s` saves a picture. At the end you get the totals:
 
 ```text
 shoulder                  1 visit, longest 45 s
@@ -55,13 +57,9 @@ westbound                in    out
   truck                   1      0
   total                  33      0
   wrong way               0
-
-675 frames in 30 s, 22.6 a second
 ```
 
-In the window, `q` quits, `p` pauses and `s` saves the picture. The first run downloads the YOLO11n model (5 MB).
-
-To see the same clip in the browser, run this and open <http://localhost:8000>. It works without YOLO, because the vehicles in this clip were found beforehand:
+To see the same clip in your browser, run this and open <http://localhost:8000>:
 
 ```bash
 flowcount-web
@@ -79,19 +77,29 @@ This counts what crosses the middle of the picture. Downwards is "in", upwards i
 
 ### Choose where to count
 
-A line goes from one point to another: `x1,y1,x2,y2`, in percent of the picture or in pixels from its top left corner. You can add several, for example one for each side of the road:
+A line goes from one point to another: `x1,y1,x2,y2`, in percent of the picture or in pixels. You can add several, for example one for each side of the road:
 
 ```bash
 flowcount --input traffic.mp4 --count-line 0,60%,45%,60% --count-line 55%,60%,100%,60%
 ```
 
-The arrows next to the counts show which way is "in". To swap in and out, swap the two points of the line.
+The arrows next to the counts show which way is "in". To swap in and out, swap the two points.
 
-Drawing lines with the mouse is easier. Open the video in the [dashboard](#the-dashboard), draw them there and save. They are kept in `traffic.layout.yaml`, and both commands use them for `traffic.mp4` from then on.
+It is easier to draw lines with the mouse. Open the video in the [dashboard](#the-dashboard), draw them there and save. Both commands use them for this video from then on.
+
+### Let FlowCount propose the lines
+
+```bash
+flowcount --input sample --learn-layout runs/i580.yaml
+```
+
+![The highway with the paths of all vehicles in white, and a yellow line across each side of the road.](assets/learned.jpg)
+
+This watches where vehicles drive, and proposes a line for each direction. A minute of normal traffic is enough. `runs/i580.jpg` shows the lines. If you like them, use them with `--layout runs/i580.yaml`.
 
 ### Count both directions of a highway
 
-[This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv) shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The two lines are in [examples/a1.yaml](examples/a1.yaml).
+[This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv) shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The lines for it are in [examples/a1.yaml](examples/a1.yaml).
 
 ```bash
 flowcount --input a1.ogv --layout examples/a1.yaml --model yolo11s.pt
@@ -99,26 +107,23 @@ flowcount --input a1.ogv --layout examples/a1.yaml --model yolo11s.pt
 
 ![The A1 from a bridge. A truck and a car have just been counted, with 37 oncoming and 19 leaving so far.](assets/a1.jpg)
 
-```text
-oncoming                 in    out
-  car                    38      0
-  truck                   3      0
-  total                  41      0
-  wrong way               0
+In 28 seconds, FlowCount counts 41 oncoming and 22 leaving vehicles.
 
-leaving                  in    out
-  bus                     1      0
-  car                    16      0
-  truck                   5      0
-  total                  22      0
-  wrong way               0
+### Get an alert when a vehicle stops
 
-697 frames in 70 s, 9.9 a second
+A zone is an area with three or more corners. This one is on the shoulder of the road in the sample clip:
+
+```bash
+flowcount --input sample --zone 26%,64%,39%,44%,45%,47%,33%,64% --stalled
 ```
 
-### Time how long vehicles stay
+```text
+truck 13 has stood still in zone1 for 10 s
+```
 
-A zone is an area with three or more corners. In [this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv) of the A42 in Oberhausen, drivers are waiting on the shoulder. The zone in [examples/a42.yaml](examples/a42.yaml) reports everybody who stands there for 10 seconds.
+`--stalled` reports vehicles that stand still. `--intrusion` reports people, `--dwell 60` anything that stays for 60 seconds, and `--debris` [things that lie on the road](docs/examples.md#find-things-that-lie-on-the-road).
+
+If three or more vehicles stand still, that is a queue, and it gets one alert. In [this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv) of the A42 in Oberhausen, drivers are waiting on the shoulder:
 
 ```bash
 flowcount --input a42.ogv --layout examples/a42.yaml --model yolo11s.pt
@@ -126,41 +131,15 @@ flowcount --input a42.ogv --layout examples/a42.yaml --model yolo11s.pt
 
 ![Nine vehicles stand on the shoulder, in a zone that has turned red.](assets/a42.jpg)
 
-```text
-shoulder                 10 visits, longest 15 s
-
-to Duisburg              in    out
-  car                    18      0
-  motorcycle              1      0
-  truck                   1      0
-  total                  20      0
-  wrong way               0
-
-to Dortmund              in    out
-  car                    15      0
-  truck                   1      0
-  total                  16      0
-  wrong way               0
-
-378 frames in 39 s, 9.6 a second
-```
-
-On the command line, a zone is a list of corners:
-
-```bash
-flowcount --input loading-bay.mp4 --zone 10%,50%,40%,50%,40%,95%,10%,95% --dwell 60
-```
+With `--record-alerts runs/alerts` you also get a video clip of each alert. `--alert-webhook` [sends them to another program](docs/examples.md#send-alerts-to-another-program).
 
 ### Report wrong-way drivers
 
 ```bash
-flowcount --input ramp.mp4 --count-line 0,60%,100%,60% --expect-direction in \
-    --record-alerts runs/alerts
+flowcount --input ramp.mp4 --count-line 0,60%,100%,60% --expect-direction in
 ```
 
-Whoever crosses the line the other way turns red and gets a `wrong_way` event in the exports. `--record-alerts` saves a clip of it, from two seconds before to three seconds after. It does the same for vehicles that stay in a zone for too long.
-
-`--expect-direction` goes for every `--count-line`. If your lines have different directions, set each one in the dashboard.
+A vehicle that crosses the line the other way turns red and is reported. `--expect-direction` applies to every `--count-line`. If your lines have different directions, set each one in the dashboard.
 
 ### Check the count by eye
 
@@ -170,9 +149,7 @@ flowcount --input sample --strip runs/strip.jpg
 
 ![Rows of vehicles seen from above, with a yellow tick over nearly every one.](assets/strip.jpg)
 
-Time runs from left to right, and everything that drove over a line is in the picture. Each yellow tick is a vehicle that was counted. A vehicle without a tick was missed, and a tick without a vehicle is a mistake.
-
-Here, one is missing. The dark car with orange lights in the third row, at about 22 seconds, has no tick. With `--model yolo11s.pt` it is counted as well. The vehicle at the very start of that row has no tick either, but it was already on the line when the clip began, so it isn't counted.
+Time runs from left to right, and everything that drove over a line is in the picture. Each yellow tick is a counted vehicle, so a vehicle without a tick was missed. Here that happened once, in the third row at 22 seconds. The vehicle at the very left of that row was already on the line when the clip began.
 
 ### Save the numbers
 
@@ -190,58 +167,10 @@ timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s
 2.669,41,line_cross,3,car,westbound,in,
 2.736,42,line_cross,17,car,eastbound,in,
 ...
-20.153,303,dwell,13,truck,shoulder,,20.02
+20.153,303,stalled,13,truck,shoulder,,20.02
 ```
 
-`kind` is `line_cross`, `wrong_way`, `zone_enter`, `zone_exit`, or `dwell` for a vehicle that stays too long. Vehicle 13 is the parked pickup. Its type changes because YOLO took it for a car at first.
-
-`runs/i580.csv` has the position and speed of every vehicle in every frame. `predicted` is 1 if YOLO didn't see the vehicle in that frame, so the position is a guess. Times are in seconds from the start of the video. For a camera they are seconds since 1970. The next run with the same name replaces both files. A database keeps every run.
-
-With pandas (`pip install pandas`), this gives the crossings in every 10 seconds:
-
-```python
-import pandas as pd
-
-events = pd.read_csv("runs/i580_events.csv")
-crossings = events[events.kind == "line_cross"]
-print(pd.crosstab(crossings.timestamp // 10 * 10, crossings["where"]))
-```
-
-```text
-where      eastbound  westbound
-timestamp
-0.0                5          8
-10.0              10          7
-20.0              16         11
-30.0               1          4
-40.0               3          3
-```
-
-### Count many videos
-
-```bash
-for video in videos/*; do
-    flowcount --input "$video" --no-display --export-db runs/all.db
-done
-```
-
-All results go into one database, where each video is a run of its own. If you have drawn lines for a video, they are used. Open the database with `sqlite3 runs/all.db`, or with `python -m sqlite3 runs/all.db` if you have Python 3.12 or newer. This query gives the totals:
-
-```sql
-SELECT source, json_extract(data, '$.line') AS line, count(*) AS vehicles
-FROM events JOIN runs USING (run_id)
-WHERE kind = 'line_cross'
-GROUP BY run_id, line;
-```
-
-| source | line | vehicles |
-|---|---|---|
-| a1.ogv | leaving | 20 |
-| a1.ogv | oncoming | 39 |
-| a42.ogv | to Dortmund | 16 |
-| a42.ogv | to Duisburg | 20 |
-| i580.mp4 | eastbound | 35 |
-| i580.mp4 | westbound | 33 |
+`runs/i580.csv` has the position and speed of every vehicle in every frame. The next run with the same name replaces both files. The database keeps every run. There are [examples for SQL and pandas](docs/examples.md#count-many-videos).
 
 ### Count with a camera
 
@@ -251,19 +180,7 @@ flowcount --input rtsp://user:password@192.168.1.20/stream --live \
     --no-display --export-db runs/camera.db
 ```
 
-`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind, and runs YOLO as often as your computer can manage. If the camera drops out, FlowCount waits until it is back.
-
-The database also gets the position of every vehicle in every frame. On a highway like the one above that is about 2 GB a day.
-
-You can read it while it is being written. This gives the vehicles per hour:
-
-```sql
-SELECT strftime('%Y-%m-%d %H:00', timestamp, 'unixepoch', 'localtime') AS hour,
-       count(*) AS vehicles
-FROM events
-WHERE kind = 'line_cross'
-GROUP BY hour;
-```
+`0` is the first webcam. `--live` always works on the newest frame, so the picture doesn't fall behind. If the camera drops out, FlowCount waits until it is back. If it sways in the wind, add `--stabilize`.
 
 ### See where vehicles spend their time
 
@@ -273,42 +190,11 @@ flowcount --input sample --heatmap runs/heatmap.jpg
 
 ![The highway in gray with glowing lanes. The parked pickup is the brightest spot.](assets/heatmap.jpg)
 
-### Save the video with everything drawn on it
+### More
 
-```bash
-flowcount --input sample --output runs/i580.mp4
-```
+[docs/examples.md](docs/examples.md) shows how to count many videos at once, get vehicles per hour, save video, count other things than vehicles, and use FlowCount from Python.
 
-### Count something else
-
-By default FlowCount looks for cars, trucks, buses, motorcycles, bicycles and people. You can ask for any of the [80 things YOLO11 knows](https://docs.ultralytics.com/datasets/detect/coco/#dataset-yaml), or for something else:
-
-```bash
-flowcount --input park.mp4 --classes person dog
-flowcount --input warehouse.mp4 --classes forklift
-```
-
-YOLO11 doesn't know forklifts, so the second command switches to YOLO-World. That model needs another 500 MB, and a GPU to be fast.
-
-You can also use a model you trained yourself. FlowCount then counts everything it knows, unless you add `--classes` or `--preset`:
-
-```bash
-flowcount --input traffic.mp4 --model my_model.pt
-```
-
-If your model knows types that look alike, such as car and van, add them to `lookalikes` in `config.yaml`. Otherwise a vehicle that is a car in one frame and a van in the next is counted twice.
-
-### Make it more accurate, or faster
-
-| | Add | Frames per second |
-|---|---|---|
-| The default | | 25 |
-| Misses fewer vehicles | `--model yolo11s.pt` | 14 |
-| Misses even fewer | `--model yolo11m.pt` | 6 |
-| Finds smaller ones | `--imgsz 960` | 15 |
-| Faster, but misses more fast vehicles | `--detect-every 2` | 49 |
-
-This was measured on 4 CPU cores without a GPU. There are more [measurements](docs/benchmarks.md). It also helps to put the line where vehicles are large and nothing hides them.
+`flowcount --help` and `flowcount-web --help` list all options. To change a default, put a [config.yaml](config.yaml) in the folder you start the command from. An option wins over the file.
 
 ## How well it counts
 
@@ -323,9 +209,11 @@ These are the three clips above, counted by eye and by FlowCount:
 | A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
 | | to Dortmund | 16 | 16 | 16 |
 
-YOLO11n missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1: it saw a truck with a trailer as two trucks, took the load of another truck for a car, and missed the car behind that load. The last two cancel each other out in the table.
+YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
 
-These clips were filmed in daylight, from above, by a camera that stands still. Expect more mistakes at night, in the rain, or where vehicles hide each other. Save a `--strip` to see how well it works on your road.
+These clips were filmed in daylight, from above, by a camera that stands still. City traffic, where vehicles hide each other, is harder: on [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. Expect more mistakes at night or in the rain, too. Save a `--strip` to see how well it works on your road.
+
+On 4 CPU cores without a GPU, YOLO11n runs at 25 frames a second and YOLO11s at 14. With `--detect-every 2` it is about twice as fast, but misses more fast vehicles. On an Intel processor it also helps to [export the model to OpenVINO](docs/examples.md#make-it-faster-without-a-gpu).
 
 ## The dashboard
 
@@ -336,9 +224,9 @@ flowcount-web --input 0 --live
 
 ![The dashboard, with the video on the left and the counts on green and red road signs on the right.](assets/dashboard.webp)
 
-With "Edit lines and zones" you can draw on the picture. Drag the round handles, name each line and zone, and choose which way traffic is allowed to go. When you save, a video is counted again from the beginning. A camera goes on counting, and lines you didn't move keep their count.
+With "Edit lines and zones" you can draw on the picture. Drag the white points, name each line and zone, and choose what gets an alert. When you save, a video is counted again from the beginning. A camera goes on counting, and lines you didn't move keep their count.
 
-Lines and zones are saved in a small file that you can also write by hand. For `traffic.mp4` it is `traffic.layout.yaml`, in the folder you start the command from. Videos with the same file name share it, even if they are in different folders:
+Lines and zones are saved in a small file. For `traffic.mp4` it is `traffic.layout.yaml`, in the folder you start the command from. You can also write it by hand:
 
 ```yaml
 frame: [1280, 720]      # the size of the picture the points are on
@@ -347,9 +235,11 @@ lines:
     points: [[640, 400], [1200, 400]]
     expect: in          # report anything going the other way
 zones:
-  - name: bus stop
-    points: [[90, 215], [430, 215], [430, 505], [90, 505]]
-    dwell: 60           # report whatever stays this many seconds
+  - name: shoulder
+    points: [[350, 452], [505, 325], [566, 342], [414, 450]]
+    stalled: 20         # report a vehicle that stands still for 20 seconds
+    intrusion: 2        # report a person who is there for 2 seconds
+    debris: 30          # report a thing that lies there for 30 seconds
 ```
 
 Only your own computer can open the page. With `--host 0.0.0.0` others in your network can open it too, at `http://<address of your computer>:8000`. With `--read-only` nobody can change your lines there. There is no password, so don't put it on the internet like this.
@@ -360,154 +250,14 @@ Other programs can get the numbers from `/api/stats`:
 curl http://localhost:8000/api/stats
 ```
 
-### In Docker
-
-```bash
-docker build -t flowcount .
-docker run --rm -p 127.0.0.1:7860:7860 flowcount
-```
-
-This shows the sample clip at <http://localhost:7860>.
-
-To count your own camera, build it with YOLO. The image then takes 10 GB.
-
-```bash
-docker build --build-arg EXTRAS=web,yolo -t flowcount .
-docker run --rm -p 127.0.0.1:7860:7860 -v "$PWD:/data" flowcount \
-    --input rtsp://192.168.1.20/stream --live --layout /data/camera.yaml
-```
-
-Lines you draw are saved in the current folder, as `camera.yaml`. To let others in your network open the page, leave out `127.0.0.1:` and add `--read-only`.
-
-## Use it from Python
-
-This counts a video and prints each vehicle as it crosses:
-
-```python
-from flowcount import (
-    AnalyticsManager,
-    LineCrossingCounter,
-    ObjectDetector,
-    Pipeline,
-    Tracker,
-    create_video_source,
-)
-
-detector = ObjectDetector("yolo11n.pt", target_classes={"car", "truck", "bus"})
-
-with create_video_source("traffic.mp4") as video:
-    middle = video.height / 2
-    line = LineCrossingCounter((0, middle), (video.width, middle), name="main road")
-    analytics = AnalyticsManager([line])
-    pipeline = Pipeline(detector, Tracker(), analytics_manager=analytics)
-    while True:
-        ok, frame = video.read()
-        if not ok:
-            break
-        result = pipeline.process_frame(frame, timestamp=video.timestamp)
-        for event in result.events:
-            print(f"{event.timestamp:.1f} s: {event.summary()}")
-
-analytics.finish()  # closes files, clips and zone visits
-print(analytics.report())
-```
-
-You can use your own detector. Anything with a `detect` method will do:
-
-```python
-from flowcount import Detection
-
-
-class MyDetector:
-    def detect(self, frame):
-        # Find things in the frame here. A box is x1, y1, x2, y2 in pixels.
-        return [Detection([100, 200, 180, 260], "car", confidence=0.9)]
-```
-
-Give `MyDetector()` to the `Pipeline` instead of `detector`.
-
-To measure something new, write an analyzer. It gets every vehicle in every frame:
-
-```python
-from flowcount import Analyzer
-
-
-class BusiestMoment(Analyzer):
-    """Remembers when the most vehicles were in view."""
-
-    most, when = 0, 0.0
-
-    def update(self, ctx):
-        if len(ctx.tracks) > self.most:
-            self.most, self.when = len(ctx.tracks), ctx.timestamp
-        return []
-
-    def report(self):
-        return f"Busiest at {self.when:.1f} s, with {self.most} vehicles in view"
-```
-
-Put `BusiestMoment()` in the list next to `line`, and the report at the end includes it.
-
 ## How it works
 
-YOLO11 finds the vehicles in each frame. The tracker was written for this project and follows the ideas of SORT. It predicts where each vehicle should be by now, and matches the new boxes with those predictions. It does this in two rounds, like ByteTrack: first with the boxes YOLO is sure of, then with the rest. That way a car keeps its number when something hides it for a moment. A vehicle is counted when its middle has clearly left the line behind, so a bus that waits on the line counts once.
+YOLO11 finds the vehicles in each frame. A tracker written for this project, based on the ideas of SORT and ByteTrack, matches them from frame to frame, so each vehicle keeps its number. A vehicle is counted when the middle of its box has crossed the line. Tracking and counting take one or two milliseconds per frame. Most of the time goes to YOLO.
 
-The command line and the dashboard run the same [pipeline](flowcount/pipeline.py). Tracking and counting take one or two milliseconds per frame, so the speed you get mostly depends on YOLO.
-
-[docs/DESIGN.md](docs/DESIGN.md) explains this in more detail, and lists every number and rule that is built in.
-
-## All options
-
-`flowcount --help` and `flowcount-web --help` explain each one. Defaults come from the `config.yaml` in the folder you start the command from, and an option wins over the file. This repository has [one with all settings](config.yaml).
-
-| Option | What it does |
-|---|---|
-| `--input`, `-i` | A video file, `0` for a webcam, an `rtsp://` address, or `sample` |
-| **What to count** | |
-| `--count-line X1,Y1,X2,Y2` | Counts what crosses this line. Can be repeated |
-| `--expect-direction in` or `out` | Reports anything that crosses a `--count-line` the other way |
-| `--zone X1,Y1,X2,Y2,...` | Watches an area. Can be repeated |
-| `--dwell SECONDS` | Reports anything that stays in a `--zone` this long |
-| `--layout FILE` | Lines and zones from a file |
-| **What to save** | |
-| `--output FILE` | The video with everything drawn on it |
-| `--export-csv FILE` | Every vehicle and event, as CSV |
-| `--export-db FILE` | The same, in a SQLite database |
-| `--heatmap FILE` | Where vehicles spend their time |
-| `--strip FILE` | Everything that crossed the lines, to check the count by eye |
-| `--record-events DIR` | Clips of everything that happens. Events close together share one |
-| `--record-alerts DIR` | Clips of wrong-way drivers and long stays only |
-| **What to look for** | |
-| `--model`, `--imgsz`, `--device` | The YOLO model, its picture size, and `cpu` or `cuda` |
-| `--confidence` | Ignores boxes YOLO is less sure of, from 0 to 1 |
-| `--classes`, `--preset` | What to look for: a list, or a ready-made set (`traffic`, `office`, `tools`, `lab`, `general`, or `none` for everything the model knows) |
-| `--segmentation` | Colors in the exact shape of each vehicle |
-| **Speed** | |
-| `--live` | For cameras: works on the newest frame |
-| `--detect-every N` | Runs YOLO on every Nth frame only |
-| **Tracking** | |
-| `--max-age`, `--min-hits`, `--iou-threshold` | See [the list of settings](docs/DESIGN.md#settings) |
-| **Picture** | |
-| `--no-display`, `--trails`, `--show-speed` | No window, the path of each vehicle, its speed in pixels per frame |
-| **Dashboard only** | |
-| `--host`, `--port`, `--read-only` | Who can open the page, where, and whether they can change the lines |
-| **Other** | |
-| `--config FILE`, `--log-level` | Another settings file, and how much to report |
-
-The dashboard also takes `--input`, `--layout`, `--config`, the two exports, and everything under what to look for (except `--segmentation`), speed and tracking.
-
-## If something looks wrong
-
-| What you see | What to do |
-|---|---|
-| The count is too low | Save a `--strip` to see what was missed. Then try a larger model, or a line where vehicles look larger |
-| A parked vehicle is counted again and again | Don't draw the line through parked vehicles. Their boxes jump when something drives past in front |
-| One vehicle is counted twice | Move the line to where the vehicle has only one box. A truck and its trailer can look like two vehicles for a moment |
-| Nothing is counted | The middle of each box has to cross the line. Look for the yellow line in the picture |
-| Very fast vehicles are missed | Don't use `--detect-every`, and film along the road rather than from the side |
-| It is slow | Check that it says `on cuda` when it starts. If not, [install PyTorch for your GPU](https://pytorch.org/get-started/locally/) |
-| `libGL.so.1: cannot open shared object file` | `sudo apt install libgl1 libglib2.0-0` |
-| There is no window | That is normal over SSH. Use `--output`, or the dashboard |
+- [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
+- [Every number and rule](docs/rules.md) lists everything that is built in.
+- [Measurements](docs/benchmarks.md) has the speed and the counts.
+- [If something looks wrong](docs/troubleshooting.md) helps with the usual problems.
 
 ## Development
 
@@ -518,7 +268,7 @@ ruff check . && ruff format --check .
 mypy flowcount
 ```
 
-The tests take about half a minute and don't need YOLO. `python scripts/bench.py` measures how long each part takes.
+The tests take about half a minute and don't need YOLO.
 
 Next I'd like to add real speeds in km/h using camera calibration, and to fine-tune YOLO11 on a traffic dataset.
 

@@ -10,4 +10,4 @@ lines:
 zones:
   - name: shoulder
     points: [[350, 452], [505, 325], [566, 342], [414, 450]]
-    dwell: 20
+    stalled: 20

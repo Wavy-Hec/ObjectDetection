@@ -1,10 +1,11 @@
 """FlowCount: count traffic in a video, webcam or IP camera.
 
-The same pieces the command line and the dashboard are made of, for use in your
-own code. See "Use it from Python" in the README.
+These are the parts the command line and the dashboard are made of. docs/examples.md
+shows how to use them in your own code.
 """
 
 from .analytics import (
+    AlertWebhook,
     AnalyticsManager,
     Analyzer,
     CSVExporter,
@@ -24,9 +25,10 @@ from .tracker import Track, Tracker
 from .video_source import VideoSource, VideoSourceError, create_video_source
 from .video_writer import VideoWriter
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 __all__ = [
+    "AlertWebhook",
     "AnalyticsManager",
     "Analyzer",
     "CSVExporter",

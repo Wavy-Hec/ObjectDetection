@@ -1,4 +1,4 @@
-"""Where frames come from. Cameras are faked; files are real, but tiny."""
+"""Webcams, network cameras and video files. The cameras are fake, the videos are tiny."""
 
 import threading
 import time
@@ -19,9 +19,11 @@ from flowcount.video_source import (
 )
 from flowcount.video_writer import VideoWriter
 
+CAMERA = "rtsp://camera.example/1"
+
 
 class FakeCapture:
-    """Stands in for cv2.VideoCapture. Every property not listed reads as 0."""
+    """Used in place of cv2.VideoCapture. Every property that isn't listed is 0."""
 
     properties: dict = {}
     requested: dict = {}
@@ -48,13 +50,14 @@ class FakeCapture:
 
 @pytest.fixture
 def capture(monkeypatch):
-    """Replace OpenCV's capture; returns the class so a test can adjust it."""
+    """Replaces OpenCV's capture. Returns the class, so that a test can change it."""
 
     class Capture(FakeCapture):
         properties = {cv2.CAP_PROP_FRAME_WIDTH: 640, cv2.CAP_PROP_FRAME_HEIGHT: 480}
         requested: dict = {}
 
     monkeypatch.setattr(cv2, "VideoCapture", Capture)
+    monkeypatch.setattr(CameraSource, "FIRST_WAIT_S", 0)
     return Capture
 
 
@@ -68,8 +71,19 @@ def clip(tmp_path):
     return tmp_path / "clip.mp4"
 
 
+def times_of(source, frames):
+    times = []
+    for _ in range(frames):
+        assert source.read()[0]
+        times.append(source.timestamp)
+    return times
+
+
+# Addresses
+
+
 @pytest.mark.parametrize("webcam", ["0", 1])
-def test_numbers_are_webcams(capture, webcam):
+def test_number_is_a_webcam(capture, webcam):
     source = create_video_source(webcam, webcam_width=640, webcam_height=480, webcam_fps=15)
     assert isinstance(source, WebcamSource) and source.is_live
     assert capture.requested[cv2.CAP_PROP_FRAME_WIDTH] == 640
@@ -77,19 +91,20 @@ def test_numbers_are_webcams(capture, webcam):
     assert capture.requested[cv2.CAP_PROP_FPS] == 15
 
 
-def test_addresses_are_streams_unless_they_are_files(capture):
-    assert isinstance(create_video_source("rtsp://camera.example/1"), StreamSource)
-    assert isinstance(create_video_source("http://camera.example/mjpeg"), StreamSource)
-    capture.properties[cv2.CAP_PROP_FRAME_COUNT] = 500  # it has an end
-    web_file = create_video_source("https://example.com/traffic.mp4")
-    assert isinstance(web_file, VideoFileSource) and not web_file.is_live
-
-
-@pytest.mark.parametrize("make", [lambda p: p / "nope.mp4", lambda p: p])
-def test_a_wrong_path_says_so(tmp_path, make):
-    path = make(tmp_path)
-    with pytest.raises(VideoSourceError, match=str(path)):
-        create_video_source(str(path))
+@pytest.mark.parametrize(
+    ("address", "frames", "kind"),
+    [
+        (CAMERA, 0, StreamSource),
+        ("rtmp://camera.example/1", 0, StreamSource),
+        ("http://camera.example/mjpeg", 0, StreamSource),
+        ("https://example.com/traffic.mp4", 500, VideoFileSource),
+    ],
+)
+def test_addresses(capture, address, frames, kind):
+    capture.properties[cv2.CAP_PROP_FRAME_COUNT] = frames
+    source = create_video_source(address)
+    assert isinstance(source, kind)
+    assert source.is_live == (kind is StreamSource)
 
 
 @pytest.mark.parametrize(
@@ -121,122 +136,146 @@ def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, show
     assert "s3cret" not in str(problem.value)
 
 
-@pytest.mark.parametrize("scheme", ["rtsp", "rtmp"])
-def test_network_cameras_are_not_taken_for_videos(capture, scheme):
-    assert create_video_source(f"{scheme}://camera.example/1").is_live
+# Video files
 
 
-def test_file_properties_and_times(clip):
+def test_video_file(clip):
     with create_video_source(str(clip)) as source:
         assert (source.name, source.width, source.height) == ("clip.mp4", 64, 48)
         assert (source.fps, source.total_frames, source.is_live) == (25, 10, False)
-        times = []
-        while source.read()[0]:
-            times.append(source.timestamp)
-    assert np.allclose(times, np.arange(10) / 25, atol=0.002)
+        assert times_of(source, 10) == pytest.approx(np.arange(10) / 25, abs=0.002)
+        assert not source.read()[0]
 
 
-def test_uneven_recordings_use_the_files_own_clock(capture, monkeypatch):
-    """Phones film at a varying rate, so frame number / fps drifts."""
+def test_uneven_frame_rate(capture, monkeypatch):
+    """Phones film at an uneven rate. The times are then those in the file."""
     clock = iter([0, 40, 80, 400, 440])
     monkeypatch.setattr(
-        capture,
-        "get",
-        lambda self, p: next(clock) if p == cv2.CAP_PROP_POS_MSEC else 25,
+        capture, "get", lambda self, prop: next(clock) if prop == cv2.CAP_PROP_POS_MSEC else 25
     )
     source = VideoFileSource("https://example.com/phone.mp4")
-    times = []
-    for _ in range(5):
-        source.read()
-        times.append(source.timestamp)
-    assert times == [0.0, 0.04, 0.08, 0.4, 0.44]
+    assert times_of(source, 5) == [0.0, 0.04, 0.08, 0.4, 0.44]
 
 
-def test_files_without_a_clock_count_frames(capture):
+def test_video_without_times(capture):
     capture.properties[cv2.CAP_PROP_FPS] = 10
     source = VideoFileSource("https://example.com/old.avi")
-    times = []
-    for _ in range(3):
-        source.read()
-        times.append(source.timestamp)
-    assert np.allclose(times, [0.0, 0.1, 0.2])
+    assert times_of(source, 3) == pytest.approx([0.0, 0.1, 0.2])
 
 
 @pytest.mark.parametrize(("reported", "used"), [(29.97, 29.97), (0, 30), (90000, 30)])
-def test_frame_rate_keeps_its_decimals_and_is_never_nonsense(capture, reported, used):
+def test_frame_rate(capture, reported, used):
     capture.properties[cv2.CAP_PROP_FPS] = reported
-    assert StreamSource("rtsp://camera.example/1").fps == used
+    assert StreamSource(CAMERA).fps == used
 
 
-def test_recordings_from_a_browser_do_not_have_1000_frames_a_second(capture):
-    """A .webm file says 1000 because its times are in milliseconds."""
+def test_webm_with_a_rate_of_1000(capture):
+    """The browser stores times in milliseconds, so a video of 4 seconds has a count of 4000."""
     capture.properties[cv2.CAP_PROP_FPS] = 1000
-    capture.properties[cv2.CAP_PROP_FRAME_COUNT] = 4000  # so it lasts 4 seconds
+    capture.properties[cv2.CAP_PROP_FRAME_COUNT] = 4000
     source = VideoFileSource("https://example.com/screen.webm")
     assert (source.fps, source.total_frames) == (30, 120)
 
 
-def test_a_file_that_was_moved_can_still_be_read_to_the_end(clip):
-    source = VideoFileSource(str(clip))
-    source.read()
-    clip.rename(clip.with_name("moved.mp4"))
-    with pytest.raises(VideoSourceError):
+def test_rewind(clip):
+    with VideoFileSource(str(clip)) as source:
+        times_of(source, 8)
         source.rewind()
-    assert source.read()[0]
+        assert times_of(source, 1) == [0.0]
 
 
-def test_a_camera_goes_by_the_computers_clock(capture, monkeypatch):
-    """Also when that is corrected during the run, as on a small computer without a battery."""
-    source = StreamSource("rtsp://camera.example/1")
+def test_rewind_after_the_file_was_moved(clip):
+    with VideoFileSource(str(clip)) as source:
+        source.read()
+        clip.rename(clip.with_name("moved.mp4"))
+        with pytest.raises(VideoSourceError):
+            source.rewind()
+        assert source.read()[0]
+
+
+@pytest.mark.parametrize("name", ["nope.mp4", "."])
+def test_wrong_path(tmp_path, name):
+    path = tmp_path / name
+    with pytest.raises(VideoSourceError, match=str(path)):
+        create_video_source(str(path))
+
+
+def test_damaged_video_without_a_picture_size(capture, tmp_path):
+    (tmp_path / "day.mp4").touch()
+    capture.properties[cv2.CAP_PROP_FRAME_WIDTH] = 0
+    with pytest.raises(VideoSourceError, match="no picture in day.mp4 can be read"):
+        create_video_source(str(tmp_path / "day.mp4"))
+
+
+# Cameras
+
+
+def test_camera_uses_the_computers_clock(capture, monkeypatch):
+    """Also after the clock was changed."""
+    source = StreamSource(CAMERA)
     for now in (1000.0, 1_800_000_000.0):
         monkeypatch.setattr(time, "time", lambda now=now: now)
-        source.read()
-        assert source.timestamp == now
+        assert times_of(source, 1) == [now]
 
 
 @pytest.mark.parametrize(
-    ("camera", "hint"), [("0", "is it connected"), ("rtsp://camera.example/1", "check the address")]
+    ("camera", "hint"), [("0", "is it connected"), (CAMERA, "check the address")]
 )
-def test_a_camera_that_is_not_there_says_so(capture, monkeypatch, camera, hint):
+def test_camera_not_found(capture, monkeypatch, camera, hint):
     monkeypatch.setattr(capture, "isOpened", lambda self: False)
     with pytest.raises(VideoSourceError, match=hint):
         create_video_source(camera)
 
 
-@pytest.mark.parametrize("camera", ["0", "rtsp://camera.example/1"])
-def test_a_camera_that_drops_out_is_opened_again(capture, monkeypatch, camera):
-    monkeypatch.setattr(CameraSource, "FIRST_WAIT_S", 0)
+@pytest.mark.parametrize("camera", ["0", CAMERA])
+def test_lost_camera_is_opened_again(capture, monkeypatch, camera):
     source = create_video_source(camera)
     unplugged = source.cap
-    assert source.read()[0] and source.cap is unplugged  # it works, so it isn't opened again
-    monkeypatch.setattr(
-        capture, "read", lambda self: (self is not unplugged, np.zeros((4, 4, 3), dtype=np.uint8))
-    )
+    assert source.read()[0] and source.cap is unplugged  # not opened again while it works
+    picture = np.zeros((4, 4, 3), dtype=np.uint8)
+    monkeypatch.setattr(capture, "read", lambda self: (self is not unplugged, picture))
     ok, frame = source.read()
-    assert ok and frame is not None
+    assert ok and frame is picture
     assert source.cap is not unplugged
 
 
-def test_a_camera_that_stays_away_does_not_end_the_run(capture, monkeypatch):
-    monkeypatch.setattr(CameraSource, "FIRST_WAIT_S", 0)
-    source = StreamSource("rtsp://camera.example/1")
+def test_camera_stays_lost(capture, monkeypatch):
+    source = StreamSource(CAMERA)
     monkeypatch.setattr(capture, "read", lambda self: (False, None))
     monkeypatch.setattr(capture, "isOpened", lambda self: False)
     assert source.read() == (False, None)
 
 
+def test_time_limits_of_a_network_camera(capture, monkeypatch):
+    opened_with = []
+    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.extend(given))
+    StreamSource(CAMERA)
+    *_, limits = opened_with
+    assert limits == [
+        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+        5000,
+        cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+        5000,
+    ]
+
+
+# LatestFrameGrabber
+
+
 class FakeCamera(VideoSource):
+    """Its frames and timestamps are 1, 2, 3 and so on. ``works`` says which reads succeed."""
+
     name, width, height, fps, is_live = "fake", 2, 2, 30, True
 
-    def __init__(self, fail_first=0):
+    def __init__(self, works=lambda number: True):
+        self.works = works
         self.reads = 0
-        self.fail_first = fail_first
 
     def read(self):
         time.sleep(0.001)
         self.reads += 1
         self.timestamp = float(self.reads)
-        if self.reads <= self.fail_first:
+        if not self.works(self.reads):
             return False, None
         return True, np.full((2, 2, 3), self.reads % 256, dtype=np.uint8)
 
@@ -244,80 +283,40 @@ class FakeCamera(VideoSource):
         pass
 
 
-def test_grabber_gives_each_frame_once_and_only_the_newest():
+def test_grabber_skips_to_the_newest_frame():
     with LatestFrameGrabber(FakeCamera()) as grabber:
         stamps = []
         for _ in range(5):
             ok, frame = grabber.read()
             assert ok
-            assert frame[0, 0, 0] == grabber.timestamp % 256  # they belong together
+            assert frame[0, 0, 0] == grabber.timestamp % 256
             stamps.append(grabber.timestamp)
             time.sleep(0.01)  # slower than the camera
     assert stamps == sorted(set(stamps))
-    assert stamps[-1] > 5  # it skipped some
+    assert stamps[-1] > 5
 
 
-def test_grabber_survives_an_outage():
-    grabber = LatestFrameGrabber(FakeCamera(fail_first=1))
-    assert grabber.is_live  # or its first missing frame would end the count
-    assert (grabber.name, grabber.width, grabber.height, grabber.fps) == ("fake", 2, 2, 30)
-    ok, frame = grabber.read()
-    assert ok and frame is not None
-    grabber.release()
+def test_grabber_returns_a_frame_only_once():
+    with LatestFrameGrabber(FakeCamera(lambda number: number == 1), 0.05) as grabber:
+        assert [grabber.read()[0], grabber.read()[0]] == [True, False]
 
 
-def test_grabber_gives_up_waiting_but_not_trying():
-    grabber = LatestFrameGrabber(FakeCamera(fail_first=10**9), read_timeout=0.05)
-    assert grabber.read() == (False, None)
-    grabber.release()
+def test_grabber_after_an_outage():
+    with LatestFrameGrabber(FakeCamera(lambda number: number > 1)) as grabber:
+        assert grabber.is_live
+        assert (grabber.name, grabber.width, grabber.height, grabber.fps) == ("fake", 2, 2, 30)
+        assert grabber.read()[0]
 
 
-def test_a_dead_camera_cannot_block_for_minutes(capture, monkeypatch):
-    opened_with = []
-    monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.extend(given))
-    StreamSource("rtsp://camera.example/1")
-    *_, limits = opened_with
-    assert limits == [
-        *(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000),
-        *(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000),
-    ]
+def test_grabber_timeout():
+    with LatestFrameGrabber(FakeCamera(lambda number: False), read_timeout=0.05) as grabber:
+        assert grabber.read() == (False, None)
 
 
-def test_rewinding_starts_the_clock_again(clip):
-    with VideoFileSource(str(clip)) as source:
-        for _ in range(8):
-            source.read()
-        source.rewind()
-        source.read()
-        assert source.timestamp == 0.0
-
-
-def test_grabber_never_gives_a_frame_twice():
-    """Also when the camera is slower than the computer."""
-
-    class OnePicture(FakeCamera):
-        def read(self):
-            ok, frame = super().read()
-            return (True, frame) if self.reads == 1 else (False, None)
-
-    grabber = LatestFrameGrabber(OnePicture(), read_timeout=0.05)
-    assert [grabber.read()[0], grabber.read()[0]] == [True, False]
-    grabber.release()
-
-
-def test_no_other_thread_closes_the_camera():
-    """Closing a camera during a read on another thread can crash Python."""
+def test_grabber_closes_the_camera_on_its_own_thread():
+    """OpenCV can crash if another thread closes the camera during a read."""
     camera, closed_by = FakeCamera(), []
     camera.release = lambda: closed_by.append(threading.current_thread().name)
-    grabber = LatestFrameGrabber(camera)
-    grabber.read()
-    grabber.release()
+    with LatestFrameGrabber(camera) as grabber:
+        grabber.read()
     assert closed_by == ["camera"]
-
-
-def test_a_video_without_a_picture_size_is_an_error(capture, tmp_path):
-    """Badly damaged files can still be opened."""
-    (tmp_path / "day.mp4").touch()
-    capture.properties[cv2.CAP_PROP_FRAME_WIDTH] = 0
-    with pytest.raises(VideoSourceError, match="no picture in day.mp4 can be read"):
-        create_video_source(str(tmp_path / "day.mp4"))

@@ -1,14 +1,14 @@
 // FlowCount's dashboard. Plain JavaScript, no build step.
 //
-// The server pushes the latest numbers five times a second and show() puts them
+// The server sends the latest numbers five times a second, and show() puts them
 // on the page. The second half of this file is the editor for lines and zones.
 
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 
-// Make an element. Text is always set as text, never as HTML, so nothing that
-// comes from a file name, a class or a line's name can inject markup.
+// Make an element. Children are added as text, so the name of a file or a line
+// can't inject HTML.
 function build(namespace, tag, attributes, children) {
   const element = document.createElementNS(namespace, tag);
   for (const [name, value] of Object.entries(attributes)) {
@@ -33,28 +33,30 @@ let isCamera = true; // a video has its own clock, which starts at 0:00
 let layout = null; // the lines and zones in use, as the server sent them
 
 const NOTICES = {
-  warming: "Loading the model. The first time, this downloads it.",
+  warming: "Loading the model. The first run also downloads it.",
   "no signal": "No picture from the camera. Still trying.",
   finished: "The video has ended. These are its final counts.",
 };
 
-// Setting the same text again would make screen readers read it out again.
-const say = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
+// Screen readers read a text aloud whenever it is set, so only set it if it is new.
+const setText = (id, text) => { if ($(id).textContent !== text) $(id).textContent = text; };
 
 function show(stats) {
   isCamera = stats.mode === "camera";
-  say("source", stats.source);
-  say("status", statusLine(stats));
+  setText("source", stats.source);
+  setText("status", statusLine(stats));
   $("status").classList.toggle("bad", ["error", "no signal"].includes(stats.status));
   let notice = NOTICES[stats.status];
-  if (stats.status === "error") notice = `Something went wrong: ${stats.error}`;
+  if (stats.status === "error") notice = stats.error;
   if (stats.status === "finished" && stats.mode === "sample") notice = "The clip has ended. It starts again in a moment.";
-  say("notice", notice ?? "");
+  setText("notice", notice ?? "");
   $("notice").hidden = !notice || editing();
   $("credit").hidden = stats.mode !== "sample" || editing();
 
   if (!stats.counts) return; // nothing counted yet
-  if (changed("since", stats.since)) alert.time = null; // counted again, so the same times come back
+  $("counts").hidden = false;
+  $("history").hidden = !stats.lines.length && !stats.history.some(([, ins, outs]) => ins + outs);
+  if (changed("since", stats.since)) lastAlert.time = null; // counted again, so times repeat
   showEvents(stats.events);
   showSigns(stats.lines, stats.zones);
   showClasses(stats.counts.by_class, stats.lines.length);
@@ -62,17 +64,17 @@ function show(stats) {
 }
 
 function statusLine(stats) {
-  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished" }[stats.status] ?? "Needs attention";
+  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished", "no signal": "No signal", error: "Problem" }[stats.status];
   const speed = stats.fps < 10 ? stats.fps : Math.round(stats.fps);
-  const nth = { 2: "2nd", 3: "3rd" }[stats.detect_every] ?? `${stats.detect_every}th`;
   return (
     (isCamera ? `Counting since ${hourMinute(stats.since)}` : minutes(stats.time) + (stats.duration ? ` of ${minutes(stats.duration)}` : "")) +
     `, ${speed} frames a second` +
-    (stats.detect_every > 1 ? `, looking for vehicles in every ${nth} frame` : "")
+    (stats.detect_every > 1 ? `, YOLO on 1 frame in ${stats.detect_every}` : "")
   );
 }
 
-// Redrawing only what changed keeps text selectable and scroll positions steady.
+// True if a value differs from the last call. Parts of the page are only redrawn then,
+// so that selected text and scroll positions stay.
 const drawn = {};
 function changed(what, value) {
   const now = JSON.stringify(value);
@@ -81,10 +83,19 @@ function changed(what, value) {
   return true;
 }
 
-// Like road signs in the US: green ones for the lines, blue ones for the zones,
-// and red when somebody goes the wrong way or stays too long.
+// What a red zone sign says.
+const REASONS = {
+  dwell: "Long stay",
+  stalled: "Vehicle standing still",
+  intrusion: "Person inside",
+  congestion: "Queue",
+  debris: "Something on the road",
+};
+
+// Like road signs in the US: green for lines, blue for zones, and red for a wrong-way
+// driver or an alert in a zone.
 function showSigns(lines, zones) {
-  const wrongWay = lines.map((line) => line.name === alert.where && Date.now() < alert.until);
+  const wrongWay = lines.map((line) => line.name === lastAlert.line && Date.now() < lastAlert.until);
   if (!changed("signs", [lines, zones, wrongWay, layout?.lines])) return;
   const sign = (kind, name, ...content) =>
     html("section", { class: `sign ${kind}` }, html("div", {}, html("h2", {}, name), ...content));
@@ -103,21 +114,21 @@ function showSigns(lines, zones) {
       sign(
         zone.alert ? "alert" : "zone", zone.name,
         html("dl", {}, number(zone.inside, "inside"), number(minutes(Math.round(zone.longest_s)), "longest stay")),
+        zone.alert ? html("p", {}, REASONS[zone.alert]) : "",
       ),
     ),
   );
 }
 
-// An arrow like those on road signs, turned to the way traffic moves in the picture.
+// A road-sign arrow that points up, 24 x 24.
+const ARROW = "M12 2 L21 12 L16.5 12 L16.5 22 L7.5 22 L7.5 12 L3 12 Z";
+
+// The same arrow, turned clockwise.
 function arrow(degrees) {
   return svg(
     "svg",
     { viewBox: "0 0 24 24", "aria-hidden": "true" },
-    svg("path", {
-      d: "M12 2 L21 12 L16.5 12 L16.5 22 L7.5 22 L7.5 12 L3 12 Z",
-      fill: "currentColor",
-      transform: `rotate(${degrees} 12 12)`,
-    }),
+    svg("path", { d: ARROW, fill: "currentColor", transform: `rotate(${degrees} 12 12)` }),
   );
 }
 
@@ -128,24 +139,26 @@ function inwardAngle(points) {
   return (Math.atan2(y1 - y2, x1 - x2) * 180) / Math.PI;
 }
 
-const alert = { where: null, until: 0, time: null };
+const ALERT_SHOWN_MS = 8000;
+// line: the name, if somebody crossed it the wrong way. until: when to stop showing the alert.
+const lastAlert = { line: null, time: null, until: 0 };
 
 function showEvents(events) {
-  const newest = events.findLast((event) => ["wrong_way", "dwell"].includes(event.kind));
-  if (newest && newest.time !== alert.time) {
-    const pageJustOpened = alert.time === null && drawn.events === undefined;
-    Object.assign(alert, { time: newest.time, where: newest.where });
-    if (!pageJustOpened) alert.until = Date.now() + 8000;
+  const newest = events.findLast((event) => event.alert);
+  if (newest && newest.time !== lastAlert.time) {
+    const pageJustOpened = lastAlert.time === null && drawn.events === undefined;
+    Object.assign(lastAlert, { time: newest.time, line: newest.kind === "wrong_way" ? newest.where : null });
+    if (!pageJustOpened) lastAlert.until = Date.now() + ALERT_SHOWN_MS;
     $("alert").textContent = newest.text;
   }
-  $("alert").hidden = Date.now() >= alert.until;
+  $("alert").hidden = Date.now() >= lastAlert.until || editing();
 
   if (!changed("events", events)) return;
   $("events-empty").hidden = events.length > 0;
   $("events").replaceChildren(
     ...events.toReversed().map((event) =>
       html(
-        "li", { class: event.kind },
+        "li", { class: event.alert ? "alert" : null },
         html("time", {}, isCamera ? timeOfDay(event.time) : minutes(event.time)),
         html("span", {}, event.text),
       ),
@@ -165,21 +178,21 @@ function showClasses(byClass, lines) {
   $("by-class-empty").textContent = lines ? "Nothing has crossed a line yet." : "There is no counting line.";
 }
 
-const every = (seconds) =>
+const perColumn = (seconds) =>
   ({ 60: "per minute", 3600: "per hour" })[seconds] ??
   (seconds < 60 ? `every ${seconds} seconds` : `every ${seconds / 60} minutes`);
 
-// Crossings over time: in above the line, out below it, on one scale.
+// The chart of crossings over time: in above the axis, out below it, on one scale.
 function showHistory(history, step, duration) {
   const width = $("chart").clientWidth;
   if (!width || !changed("history", [history, width])) return;
   const label = isCamera ? hourMinute : minutes;
-  say("history-title", `Crossings ${every(step)}`);
+  setText("history-title", `Crossings ${perColumn(step)}`);
   $("history-table").tBodies[0].replaceChildren(
     ...history.toReversed().map(([time, ins, outs]) => row(label(time), ins, outs)),
   );
 
-  const [left, top, bottom, height] = [56, 8, 24, 170];
+  const [left, top, bottom, height] = [40, 8, 24, 170];
   const roundUp = (n) => [5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500].find((most) => most >= n) ?? Math.ceil(n / 500) * 500;
   const most = (way) => Math.max(...history.map((h) => h[way]));
   const mostOut = most(2) && roundUp(most(2)); // no room for "out" on a one-way road
@@ -187,7 +200,7 @@ function showHistory(history, step, duration) {
   const unit = (height - top - bottom) / (mostIn + mostOut);
   const zero = top + mostIn * unit;
 
-  // A video gets its whole length, a camera the last quarter of an hour or more.
+  // The chart shows the whole length of a video, or at least the last 15 minutes of a camera.
   const newest = history.at(-1)[0];
   if (newest >= duration) duration = newest + step; // some videos don't say how long they are
   const slots = isCamera
@@ -196,20 +209,22 @@ function showHistory(history, step, duration) {
   const first = isCamera ? newest - (slots - 1) * step : 0;
   const slot = (width - left) / slots;
   const x = (time) => left + ((time - first) / step) * slot;
-  const bar = Math.min(24, slot - 2);
 
   const chart = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": $("history-title").textContent });
   for (const [value, way, y] of [[mostIn, "in", top], [mostOut, "out", zero + mostOut * unit]]) {
     if (!value) continue;
     chart.append(svg("line", { class: "grid", x1: left, x2: width, y1: y, y2: y }));
-    if (value * unit > 12) chart.append(svg("text", { x: left - 8, y: y + 4, "text-anchor": "end" }, `${value} ${way}`));
+    if (value * unit < 32) continue; // too low for two lines of text
+    chart.append(
+      svg("text", { x: left - 8, y: y + 4, "text-anchor": "end" }, value),
+      svg("text", { x: left - 8, y: (y + zero) / 2 + 4, "text-anchor": "end" }, way),
+    );
   }
   for (const [time, ins, outs] of history) {
-    if (time < first) continue; // from before an outage
-    const start = x(time) + (slot - bar) / 2;
-    if (ins) chart.append(column("in", start, zero - 1, -ins * unit, bar));
-    if (outs) chart.append(column("out", start, zero + 1, outs * unit, bar));
+    if (time < first) continue; // older than the chart shows, after a long outage
     chart.append(
+      svg("rect", { class: "in", x: x(time) + 1, y: zero - ins * unit, width: slot - 2, height: ins * unit }),
+      svg("rect", { class: "out", x: x(time) + 1, y: zero, width: slot - 2, height: outs * unit }),
       svg("rect", {
         class: "hover", x: x(time), y: top, width: slot, height: height - top - bottom,
         onpointerenter: () => tooltip(x(time) + slot / 2, label(time), ins, outs),
@@ -218,24 +233,11 @@ function showHistory(history, step, duration) {
     );
   }
   chart.append(svg("line", { class: "zero", x1: left, x2: width, y1: zero, y2: zero }));
-  for (const [text, at, anchor] of [
-    [label(first), left, "start"],
-    [label(isCamera ? newest : duration), width, "end"],
-  ]) {
-    chart.append(svg("text", { x: at, y: height - 5, "text-anchor": anchor }, text));
+  const apart = Math.ceil(80 / slot); // a time under every column, or as many as there is room for
+  for (let i = 0; left + i * slot < width - 30; i += apart) {
+    chart.append(svg("text", { x: left + i * slot, y: height - 5 }, label(first + i * step)));
   }
   $("chart").replaceChildren(chart);
-}
-
-// A column with rounded corners at the far end only.
-function column(way, x, zero, length, width) {
-  const radius = Math.min(3, Math.abs(length), width / 2) * Math.sign(length);
-  const side = Math.abs(radius);
-  return svg("path", {
-    class: way,
-    d: `M${x} ${zero} v${length - radius} q0 ${radius} ${side} ${radius}
-        h${width - 2 * side} q${side} 0 ${side} ${-radius} v${radius - length} z`,
-  });
 }
 
 function tooltip(x, time, ins, outs) {
@@ -249,31 +251,38 @@ function tooltip(x, time, ins, outs) {
 }
 
 let view = "live";
-const fresh = (path) => `${path}${path.includes("?") ? "&" : "?"}t=${Date.now()}`; // skip the cache
+// The time makes every address new, so the browser doesn't show a cached picture.
+const uncached = (path) => `${path}${path.includes("?") ? "&" : "?"}t=${Date.now()}`;
 
 function showPicture() {
   $("picture").alt = view === "heatmap" && !editing()
     ? "Heatmap: where vehicles spend their time"
     : "Live video with every tracked vehicle marked";
-  $("picture").src = fresh(editing() ? "/frame.jpg?clean=true" : view === "live" ? "/video" : "/heatmap.jpg");
+  $("heatmap-hint").hidden = view !== "heatmap" || editing();
+  $("picture").src = uncached(editing() ? "/frame.jpg?clean=true" : view === "live" ? "/video" : "/heatmap.jpg");
   $("show-live").setAttribute("aria-pressed", String(view === "live"));
   $("show-heatmap").setAttribute("aria-pressed", String(view === "heatmap"));
 }
 $("show-live").onclick = () => { view = "live"; showPicture(); };
 $("show-heatmap").onclick = () => { view = "heatmap"; showPicture(); };
 setInterval(() => { if (view === "heatmap" && !editing()) showPicture(); }, 2000);
-// There is no picture until the model is loaded, so keep asking.
+
+// There is no picture until the model is loaded, so try again until there is one.
 let retry;
-$("picture").onerror = () => { clearTimeout(retry); retry = setTimeout(showPicture, 1500); };
+$("picture").onload = () => { $("picture").hidden = false; };
+$("picture").onerror = () => {
+  $("picture").hidden = true; // hides the browser's icon for a broken picture
+  clearTimeout(retry);
+  retry = setTimeout(showPicture, 1500);
+};
 
 function connect() {
   const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/stats`);
-  let layoutVersion = null; // goes up when somebody saves other lines, on this page or elsewhere
+  let layoutVersion = null; // goes up when lines or zones are saved, on any open page
   socket.onmessage = (message) => {
     const stats = JSON.parse(message.data);
     if (layoutVersion === null) showPicture(); // just connected, perhaps after a server restart
     if (layoutVersion !== stats.layout_version) {
-      if (editing() && !saving) problem("Somebody else has just changed the lines. If you save yours, theirs are lost.");
       layoutVersion = stats.layout_version;
       loadLayout();
     }
@@ -287,16 +296,20 @@ function connect() {
 }
 
 async function loadLayout() {
+  const before = JSON.stringify([layout?.lines, layout?.zones]);
   layout = await (await fetch("/api/layout")).json();
+  if (editing() && !saving && JSON.stringify([layout.lines, layout.zones]) !== before) {
+    showProblem("The lines were changed in another window. If you save now, those changes are lost.");
+  }
   const [width, height] = layout.frame;
   const picture = document.querySelector(".picture");
   picture.style.aspectRatio = `${width} / ${height}`;
-  picture.style.maxWidth = `calc(82vh * ${width / height})`; // a phone video has to fit on the screen
+  picture.style.maxWidth = `calc(82vh * ${width / height})`; // so that an upright video fits on the screen
   $("edit").hidden = layout.read_only || editing();
   $("saved-in").textContent = {
-    sample: '"Save" counts the clip again from the beginning. This is a sample, so changes last until you restart FlowCount.',
-    video: `"Save" writes ${layout.saved_in} and counts the video again from the beginning.`,
-    camera: `"Save" writes ${layout.saved_in}. Whatever you don't move keeps its count. Swapping in and out starts a line at zero.`,
+    sample: "Saving counts the clip again from the beginning. Changes to the sample are lost when you stop FlowCount.",
+    video: `Saving writes ${layout.saved_in} and counts the video again from the beginning.`,
+    camera: `Saving writes ${layout.saved_in}. Lines and zones that you don't move keep their count. Swapping in and out starts a line at zero.`,
   }[layout.mode];
 }
 
@@ -318,11 +331,11 @@ function setEditing(on) {
   $("layout").hidden = $("edit-hint").hidden = !on;
   $("edit").hidden = on;
   document.querySelector(".views").hidden = on;
-  problem("");
+  showProblem("");
   showPicture();
 }
 
-function problem(text) {
+function showProblem(text) {
   $("layout-problem").textContent = text;
   $("layout-problem").hidden = !text;
 }
@@ -334,94 +347,126 @@ function drawDraft() {
   for (const zone of draft.zones) addToEditor("zone", zone, draft.zones);
 }
 
-// One line or zone: its shape and handles on the picture, its settings in the list.
 function addToEditor(kind, item, group) {
+  const redraw = drawShape(kind, item);
+  $("items").append(settingsRow(kind, item, group, redraw));
+}
+
+// Draw a line or zone on the picture. Returns a function that updates it after a change.
+function drawShape(kind, item) {
   const [width, height] = draft.frame;
   const px = width / (editor.clientWidth || width); // one screen pixel, in picture units
   const shape = svg("polygon", { class: `shape ${kind}` });
-  const inward = svg("polygon", { class: "arrow" });
-  const tag = svg("text", { class: "tag", "font-size": 18 * px, "stroke-width": 5 * px });
-  const handles = item.points.map((point, i) => {
-    const handle = svg("circle", {
-      class: "handle", r: 12 * px, tabindex: 0, role: "button",
-      onpointerdown: (event) => handle.setPointerCapture(event.pointerId),
-      onpointermove: (event) => {
-        if (!handle.hasPointerCapture(event.pointerId)) return;
-        const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(editor.getScreenCTM().inverse());
-        move(i, at.x, at.y);
-      },
-      onkeydown: (event) => {
-        const step = event.shiftKey ? 1 : width / 100;
-        const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
-        if (dx === undefined) return;
-        event.preventDefault();
-        move(i, item.points[i][0] + dx * step, item.points[i][1] + dy * step);
-      },
-    });
-    return handle;
-  });
+  const inArrow = svg("path", { class: "arrow", d: kind === "line" ? ARROW : "" });
+  const label = svg("text", { class: "tag", "font-size": 16 * px, "stroke-width": 4 * px, "text-anchor": "middle" });
+  const inside = (value, most) => Math.round(Math.min(Math.max(value, 0), most));
+  const handles = item.points.map((_, i) =>
+    pointHandle(7 * px, () => item.points[i], (x, y) => {
+      item.points[i] = [inside(x, width), inside(y, height)];
+      redraw();
+    }));
 
-  function move(i, x, y) {
-    item.points[i] = [Math.round(Math.min(Math.max(x, 0), width)), Math.round(Math.min(Math.max(y, 0), height))];
-    place();
-  }
-
-  function place() {
+  function redraw() {
     shape.setAttribute("points", item.points.join(" "));
     handles.forEach((handle, i) => {
       handle.setAttribute("cx", item.points[i][0]);
       handle.setAttribute("cy", item.points[i][1]);
       handle.setAttribute("aria-label", `${item.name}, point ${i + 1}`);
     });
-    tag.textContent = item.name;
-    const [x, y] = item.points[0];
-    tag.setAttribute("x", Math.min(x + 18 * px, width - 90 * px));
-    tag.setAttribute("y", Math.max(y - 14 * px, 22 * px));
-    if (kind === "line") {
-      const [a, b] = item.points;
-      const length = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
-      const [ux, uy] = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
-      const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-      const size = 14 * px;
-      inward.setAttribute("points", [
-        [mx + ux * size, my + uy * size], [mx - uy * size * 1.6, my + ux * size * 1.6], [mx - ux * size, my - uy * size],
-      ].join(" "));
+    label.textContent = item.name;
+    const middle = [0, 1].map((axis) => item.points.reduce((sum, point) => sum + point[axis], 0) / item.points.length);
+    if (kind === "zone") {
+      label.setAttribute("x", middle[0]);
+      label.setAttribute("y", middle[1] + 5 * px);
+    } else {
+      const [x, y] = item.points[0];
+      const onTheRight = x > width / 2;
+      label.setAttribute("x", x + (onTheRight ? -12 : 12) * px);
+      label.setAttribute("y", Math.max(y - 10 * px, 18 * px));
+      label.setAttribute("text-anchor", onTheRight ? "end" : "start");
+      // The arrow starts at the middle of the line.
+      inArrow.setAttribute("transform", `translate(${middle.join(" ")}) rotate(${inwardAngle(item.points)}) scale(${px}) translate(-12 -24)`);
     }
   }
 
-  editor.prepend(shape); // under all handles: a zone would cover the ends of a line inside it
-  editor.append(inward, tag, ...handles);
-  place();
+  editor.prepend(shape); // below everything else, or a zone would cover the handles of a line inside it
+  editor.append(inArrow, label, ...handles);
+  redraw();
+  return redraw;
+}
 
-  const redraw = (change) => (event) => {
-    const buttons = () => [...$("items").querySelectorAll("button")];
-    const at = buttons().indexOf(event.currentTarget);
-    change();
-    drawDraft();
-    (buttons()[at] ?? buttons().at(-1) ?? $("add-line")).focus();
-  };
-  const field = (label, input) => html("label", {}, label, input);
-  const settings = [
-    field("Name", html("input", { value: item.name, maxlength: 40, required: "", oninput: (e) => { item.name = e.target.value; place(); } })),
-  ];
+// A white point that can be dragged. The arrow keys move it by 1% of the picture's width, or by
+// one pixel together with Shift.
+function pointHandle(radius, place, moveTo) {
+  const handle = svg("circle", {
+    class: "handle", r: radius, tabindex: 0, role: "button",
+    onpointerdown: (event) => handle.setPointerCapture(event.pointerId),
+    onpointermove: (event) => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(editor.getScreenCTM().inverse());
+      moveTo(at.x, at.y);
+    },
+    onkeydown: (event) => {
+      const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
+      if (dx === undefined) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 1 : draft.frame[0] / 100;
+      const [x, y] = place();
+      moveTo(x + dx * step, y + dy * step);
+    },
+  });
+  return handle;
+}
+
+// The settings of a line or zone, as a row in the list below the picture.
+function settingsRow(kind, item, group, redraw) {
+  const field = (text, input) => html("label", {}, text, input);
+  // A button that changes the draft. Everything is drawn again, and the focus stays where it was.
+  const button = (text, change, style = null) =>
+    html("button", {
+      type: "button", class: style,
+      onclick: (event) => {
+        const buttons = () => [...$("items").querySelectorAll("button")];
+        const at = buttons().indexOf(event.currentTarget);
+        change();
+        drawDraft();
+        (buttons()[at] ?? buttons().at(-1) ?? $("add-line")).focus();
+      },
+    }, text);
+  const name = html("input", {
+    value: item.name, maxlength: 100, required: "",
+    oninput: () => { item.name = name.value; redraw(); },
+  });
+  const remove = button("Remove", () => group.splice(group.indexOf(item), 1), "quiet");
+
   if (kind === "line") {
     const choices = [["", "Both ways"], ["in", "In only"], ["out", "Out only"]].map(([value, text]) =>
       html("option", { value, selected: value === (item.expect ?? "") ? "" : null }, text));
-    settings.push(
-      field("Expected direction", html("select", { onchange: (e) => { item.expect = e.target.value || null; } }, ...choices)),
-      html("button", { type: "button", onclick: redraw(() => item.points.reverse()) }, "Swap in and out"),
-    );
-  } else {
-    settings.push(
-      field("Alert after a stay of (seconds)", html("input", {
-        type: "number", min: 0.1, step: "any", placeholder: "never", value: item.dwell ?? "",
-        oninput: (e) => { item.dwell = e.target.value ? Number(e.target.value) : null; },
-      })),
-      html("button", { type: "button", onclick: redraw(() => addCorner(item.points)) }, "Add corner"),
+    const expect = html("select", { onchange: () => { item.expect = expect.value || null; } }, ...choices);
+    return html(
+      "li", { class: kind },
+      field("Line name", name), field("Expected direction", expect),
+      button("Swap in and out", () => item.points.reverse()), remove,
     );
   }
-  settings.push(html("button", { type: "button", class: "quiet", onclick: redraw(() => group.splice(group.indexOf(item), 1)) }, "Remove"));
-  $("items").append(html("li", { class: kind }, ...settings));
+  const seconds = (alert) => {
+    const input = html("input", {
+      type: "number", min: 0, max: 999999, step: "any", placeholder: "never", value: item[alert] ?? "",
+      oninput: () => { item[alert] = input.value ? Number(input.value) : null; },
+    });
+    return input;
+  };
+  return html(
+    "li", { class: kind },
+    field("Zone name", name), button("Add corner", () => addCorner(item.points)), remove,
+    html(
+      "fieldset", {}, html("legend", {}, "Seconds until an alert"),
+      field("Any stay", seconds("dwell")),
+      field("Vehicle standing still", seconds("stalled")),
+      field("Person inside", seconds("intrusion")),
+      field("Thing on the road", seconds("debris")),
+    ),
+  );
 }
 
 // Put a new corner in the middle of the zone's longest side.
@@ -439,7 +484,11 @@ function addItem(kind, points) {
   let n = 1;
   while (taken.has(`${kind}${n}`)) n += 1;
   const [width, height] = draft.frame;
-  group.push({ name: `${kind}${n}`, points: points.map(([x, y]) => [Math.round(x * width), Math.round(y * height)]) });
+  const down = 0.1 * (group.length % 4); // so that it doesn't cover the one before
+  group.push({
+    name: `${kind}${n}`,
+    points: points.map(([x, y]) => [Math.round(x * width), Math.round((y + down) * height)]),
+  });
   drawDraft();
 }
 
@@ -457,9 +506,9 @@ $("layout").onsubmit = async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(draft),
     });
-    if (!answer.ok) return problem(`Not saved: ${(await answer.json()).detail}`);
+    if (!answer.ok) return showProblem(`Not saved: ${(await answer.json()).detail}`);
   } catch {
-    return problem("Not saved: the server can't be reached.");
+    return showProblem("Not saved: the server can't be reached.");
   } finally {
     saving = false;
   }

@@ -1,7 +1,7 @@
-"""Where frames come from: a webcam, a video file, or a network camera.
+"""Reads frames from a webcam, a video file or a network camera.
 
-``create_video_source()`` picks the right one. They all work the same way:
-``read()`` gives the next frame, and ``timestamp`` says when that frame was.
+``create_video_source()`` returns the right class for an address. In all of them, ``read()``
+returns the next frame, and ``timestamp`` is the time of that frame.
 """
 
 from __future__ import annotations
@@ -20,9 +20,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-STREAM_SCHEMES = tuple(
-    f"{name}://" for name in ("rtsp", "rtsps", "rtmp", "rtmps", "http", "https", "udp", "tcp")
-)
+STREAM_SCHEMES = ("rtsp", "rtsps", "rtmp", "rtmps", "http", "https", "udp", "tcp")
 
 
 class VideoSourceError(OSError):
@@ -32,11 +30,11 @@ class VideoSourceError(OSError):
 class VideoSource(ABC):
     """Something that delivers frames. Use it in a ``with`` block, or call release()."""
 
-    name: str  # for people
+    name: str  # for messages and files, without passwords
     width: int
     height: int
     fps: float
-    is_live: bool  # a camera, as opposed to a file with an end
+    is_live: bool  # True for a camera, False for a video file
     total_frames: int = 0  # 0 when unknown
     timestamp: float = 0.0  # of the latest frame: seconds into a file, clock time for a camera
 
@@ -46,10 +44,10 @@ class VideoSource(ABC):
 
     @abstractmethod
     def release(self) -> None:
-        """Close it."""
+        """Close the camera or file."""
 
     def rewind(self) -> None:
-        """Start again from the first frame. Only a video file can."""
+        """Start again from the first frame. This only works with a video file."""
         raise NotImplementedError(f"{self.name} can't be played again")
 
     def __enter__(self) -> VideoSource:
@@ -60,13 +58,12 @@ class VideoSource(ABC):
 
 
 class CameraSource(VideoSource):
-    """What webcams and network cameras share: if one drops out, it is opened again."""
+    """A webcam or network camera. If the connection is lost, it is opened again."""
 
     is_live = True
 
-    # How often read() tries to reopen the camera before it returns (False, None),
-    # and how long it waits first. The wait doubles each time. Calling read()
-    # again tries again.
+    # How often read() tries to open a lost camera again before it returns (False, None), and
+    # the seconds before the first attempt. The wait doubles each time.
     ATTEMPTS = 3
     FIRST_WAIT_S = 0.5
 
@@ -103,10 +100,10 @@ class CameraSource(VideoSource):
 
 class WebcamSource(CameraSource):
     def __init__(self, index: int = 0, width: int = 1280, height: int = 720, fps: float = 30):
-        """Size and fps are what we ask for; the camera may pick the closest it has."""
+        """The camera may use another size or frame rate, if it doesn't have these."""
         self.index = index
         self.wanted = {
-            # Without MJPG most webcams can only send large pictures slowly.
+            # Without MJPG, most webcams send large frames only at a low rate.
             cv2.CAP_PROP_FOURCC: cv2.VideoWriter.fourcc(*"MJPG"),
             cv2.CAP_PROP_BUFFERSIZE: 1,
             cv2.CAP_PROP_FRAME_WIDTH: width,
@@ -128,7 +125,7 @@ class WebcamSource(CameraSource):
 class StreamSource(CameraSource):
     """A network camera."""
 
-    # Without limits a dead camera can block for minutes.
+    # Without these limits, a camera that doesn't answer can block the program for minutes.
     TIMEOUT_MS = 5000
 
     def __init__(self, url: str):
@@ -136,10 +133,8 @@ class StreamSource(CameraSource):
         super().__init__(_without_password(url), usual_fps=30)
 
     def _open(self) -> cv2.VideoCapture:
-        limits = [
-            *(cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.TIMEOUT_MS),
-            *(cv2.CAP_PROP_READ_TIMEOUT_MSEC, self.TIMEOUT_MS),
-        ]
+        limits = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, self.TIMEOUT_MS]
+        limits += [cv2.CAP_PROP_READ_TIMEOUT_MSEC, self.TIMEOUT_MS]
         cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG, limits)
         if not cap.isOpened():
             raise VideoSourceError(f"cannot open {self.name}: check the address and the camera")
@@ -157,6 +152,8 @@ class VideoFileSource(VideoSource):
         self.cap = self._open()
         self.width, self.height = _size(self.cap)
         self.fps = _fps(self.cap, self.name, usual=30)
+        # A .webm file can have a rate of 1000, which _fps() replaces. Its frame count is then in
+        # milliseconds, too. So work out the length in seconds first.
         seconds = self.cap.get(cv2.CAP_PROP_FRAME_COUNT) / (self.cap.get(cv2.CAP_PROP_FPS) or 1)
         self.total_frames = max(0, round(seconds * self.fps))
         self._frames_read = 0
@@ -172,13 +169,13 @@ class VideoFileSource(VideoSource):
     def read(self) -> tuple[bool, np.ndarray | None]:
         ok, frame = self.cap.read()
         if ok:
-            # Use the file's own clock: phones and screen recorders don't film
-            # at an even rate. Some files have none; then count frames.
-            own_time = self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+            # The times in the file, because phones and screen recorders film at an uneven rate.
+            # A file without them always gives 0. Then go by the frame rate.
+            time_in_file = self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
             if self._frames_read == 0:
-                self.timestamp = max(0.0, own_time)
-            elif own_time > self.timestamp:
-                self.timestamp = own_time
+                self.timestamp = max(0.0, time_in_file)
+            elif time_in_file > self.timestamp:
+                self.timestamp = time_in_file
             else:
                 self.timestamp += 1 / self.fps
             self._frames_read += 1
@@ -195,9 +192,9 @@ class VideoFileSource(VideoSource):
         return cap
 
     def rewind(self) -> None:
-        """Start again from the first frame."""
-        old, self.cap = self.cap, self._open()
-        old.release()
+        reopened = self._open()  # if this fails, the open file can still be read
+        self.cap.release()
+        self.cap = reopened
         self._frames_read = 0
 
     def release(self) -> None:
@@ -205,22 +202,24 @@ class VideoFileSource(VideoSource):
 
 
 class LatestFrameGrabber(VideoSource):
-    """Wraps a camera so that ``read()`` always gives its newest frame.
+    """Wraps a camera so that ``read()`` always returns its newest frame.
 
-    A camera keeps sending whether or not we keep up. Read one by one, frames
-    queue up and the picture falls further and further behind. This reads them
-    on a thread of its own and keeps only the last one, so a slow computer skips
-    frames instead of lagging.
+    If a computer is slower than the camera, unread frames pile up and the video falls
+    further and further behind. This reads them on a separate thread and keeps only the newest one.
     """
 
     is_live = True
+
+    # While the camera is lost, the thread waits between attempts. The wait starts at
+    # CameraSource.FIRST_WAIT_S and doubles each time, up to this many seconds.
+    LONGEST_WAIT_S = 10.0
 
     def __init__(self, source: VideoSource, read_timeout: float = 1.0):
         """
         Args:
             source: The camera. The grabber takes it over, and closes it.
             read_timeout: Seconds read() waits for a new frame before it
-                returns (False, None). The thread keeps trying regardless.
+                returns (False, None). The thread goes on trying.
         """
         self.name, self.fps = source.name, source.fps
         self.width, self.height = source.width, source.height
@@ -233,19 +232,19 @@ class LatestFrameGrabber(VideoSource):
         self._thread.start()
 
     def _grab(self) -> None:
-        pause = 0.5
+        wait = CameraSource.FIRST_WAIT_S
         while not self._stopped:
             ok, frame = self._source.read()
             if not ok or frame is None:
-                time.sleep(pause)  # an outage: try again, less and less often
-                pause = min(pause * 2, 10.0)
+                time.sleep(wait)
+                wait = min(wait * 2, self.LONGEST_WAIT_S)
                 continue
-            pause = 0.5
+            wait = CameraSource.FIRST_WAIT_S
             with self._changed:
                 self._newest = (frame, self._source.timestamp)
                 self._changed.notify_all()
-        # Closed here, not in release(): OpenCV can crash if a camera is closed
-        # while another thread is still reading from it.
+        # OpenCV can crash if a camera is closed while another thread is reading from it. So this
+        # thread closes it, and release() only asks for that.
         self._source.release()
 
     def read(self) -> tuple[bool, np.ndarray | None]:
@@ -256,7 +255,8 @@ class LatestFrameGrabber(VideoSource):
             )
             if self._newest is None:
                 return False, None
-            (frame, self.timestamp), self._newest = self._newest, None
+            frame, self.timestamp = self._newest
+            self._newest = None
             return True, frame
 
     def release(self) -> None:
@@ -276,13 +276,14 @@ def create_video_source(
     text = str(source)
     if text.isdigit():
         return WebcamSource(int(text), webcam_width, webcam_height, webcam_fps)
-    if text.lower().startswith(STREAM_SCHEMES) and not _is_file_on_the_web(text):
+    scheme, separator, _ = text.lower().partition("://")
+    if separator and scheme in STREAM_SCHEMES and not _is_file_on_the_web(text):
         return StreamSource(text)
     return VideoFileSource(text)
 
 
 def _is_file_on_the_web(url: str) -> bool:
-    """A video file behind http has an end. A camera doesn't, and must be reconnected."""
+    """True if this is the address of a video file. Only a file has a number of frames."""
     if not url.lower().startswith("http"):
         return False
     probe = cv2.VideoCapture(url)  # without a time limit: some web servers are slow
@@ -296,16 +297,22 @@ def _size(cap: cv2.VideoCapture) -> tuple[int, int]:
 
 
 def _fps(cap: cv2.VideoCapture, name: str, usual: float) -> float:
-    """Keep the decimals: rounding 29.97 to 29 makes saved video run 3% slow."""
+    """The frame rate, with its decimals: at 29 instead of 29.97, saved video plays 3% slower."""
     fps = cap.get(cv2.CAP_PROP_FPS)
-    if 0 < fps < 1000:  # 1000 only means that times are in milliseconds, as in .webm files
+    if 0 < fps < 1000:  # 1000 means that the file has its times in milliseconds
         return float(fps)
     logger.warning("%s doesn't say its frame rate; assuming %.4g", name, usual)
     return float(usual)
 
 
 def _without_password(address: str) -> str:
-    """rtsp://admin:secret@camera/1 -> rtsp://camera/1, for logs, files and the dashboard."""
+    """The address as it may appear in logs, file names and the dashboard."""
+    # rtsp://admin:secret@camera/1 becomes rtsp://camera/1.
     address = re.sub(r"(?<=://)[^/]*@", "", address)
-    secret = r"(?i)((?:pas\w*|pwd|psw|token|key|auth|sig\w*)=)[^&/?]*?(?=_[a-z]+=|[&/?]|$)"
-    return re.sub(secret, r"\1***", address)
+    # Passwords and tokens can also be in the rest of the address:
+    #   http://camera/video?token=secret&size=2
+    #   rtsp://camera/user=admin&password=secret&channel=1
+    #   rtsp://recorder/user=admin_password=secret_channel=1
+    names = r"pas\w*|pwd|psw|token|key|auth|sig\w*"
+    end = r"[&/?]|_[a-z]+=|$"  # where the secret ends
+    return re.sub(rf"(?i)((?:{names})=).*?(?={end})", r"\1***", address)

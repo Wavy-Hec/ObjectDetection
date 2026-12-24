@@ -1,30 +1,34 @@
-"""The manager: everything gets every frame, in the right order."""
+"""The manager gives every frame to the analyzers, the exporters and the clip recorder."""
 
 import numpy as np
 import pytest
+from helpers import disk_is_full, kinds, track, watch
 
-from flowcount.analytics import AnalyticsManager, LineCrossingCounter, Zone
+from flowcount.analytics import AnalyticsManager, FrameContext, LineCrossingCounter, Zone
+
+SQUARE = [(0, 0), (100, 0), (100, 100), (0, 100)]
+INSIDE, BELOW = track(7, [40, 40, 60, 60]), track(7, [40, 140, 60, 160])
 
 
 class Listener:
-    """Plays both the exporter and the recorder, and remembers what it was told."""
+    """Stands in for an exporter and for the recorder, and notes every call."""
 
     files = ("listener.csv",)
 
     def __init__(self):
-        self.told = []
+        self.calls = []
 
     def write_tracks(self, ctx):
-        self.told.append(("tracks", len(ctx.tracks)))
+        self.calls.append(("tracks", len(ctx.tracks)))
 
     def write_events(self, events):
-        self.told.append(("events", [e.kind for e in events]))
+        self.calls.append(("events", kinds(events)))
 
     def process(self, frame, events, timestamp):
-        self.told.append(("frame", [e.kind for e in events]))
+        self.calls.append(("frame", kinds(events)))
 
     def close(self):
-        self.told.append("closed")
+        self.calls.append("closed")
 
 
 @pytest.fixture
@@ -32,45 +36,52 @@ def listener():
     return Listener()
 
 
-def test_counts_are_exported_and_returned(make_track, make_ctx, listener):
+def test_events_are_exported_and_returned(listener):
     manager = AnalyticsManager([LineCrossingCounter((0, 100), (200, 100))], [listener])
-    manager.update(make_ctx([make_track(1, [40, 40, 60, 60])], frame_index=1))
-    events = manager.update(make_ctx([make_track(1, [40, 140, 60, 160])], frame_index=2))
-    assert [e.kind for e in events] == ["line_cross"]
-    assert listener.told == [("tracks", 1), ("tracks", 1), ("events", ["line_cross"])]
+    assert kinds(watch(manager, [[INSIDE], [BELOW]])) == ["line_cross"]
+    assert listener.calls == [("tracks", 1), ("tracks", 1), ("events", ["line_cross"])]
 
 
-def test_finish_writes_the_last_events_before_closing(make_track, make_ctx, listener):
-    zone = Zone([(0, 0), (100, 0), (100, 100), (0, 100)])
-    manager = AnalyticsManager([zone], [listener])
-    manager.update(make_ctx([make_track(1, [40, 40, 60, 60])], frame_index=1))
+def test_last_events_are_written_before_closing(listener):
+    manager = AnalyticsManager([Zone(SQUARE)], [listener])
+    watch(manager, [[INSIDE]])
     manager.finish()
-    assert listener.told[-2:] == [("events", ["zone_exit"]), "closed"]
+    assert listener.calls[-2:] == [("events", ["zone_exit"]), "closed"]
 
 
-def test_a_full_disk_does_not_take_the_other_files_along(make_track, make_ctx, listener):
-    class FullDisk(Listener):
-        def write_events(self, events):
-            raise OSError("No space left on device")
-
-    zone, full = Zone([(0, 0), (100, 0), (100, 100), (0, 100)]), FullDisk()
-    manager = AnalyticsManager([zone], [listener])
-    manager.update(make_ctx([make_track(1, [40, 40, 60, 60])], frame_index=1))
+def test_full_disk_for_one_of_two_exporters(listener):
+    full = Listener()
+    full.write_events = disk_is_full
+    manager = AnalyticsManager([Zone(SQUARE)], [listener])
+    watch(manager, [[INSIDE]])
     manager.exporters = [full, listener]
     manager.finish()
-    assert listener.told[-2:] == [("events", ["zone_exit"]), "closed"]
-    assert full.told == ["closed"]
-    assert manager.exporters == [listener]  # so nobody is told that the other one was saved
+    assert listener.calls[-2:] == [("events", ["zone_exit"]), "closed"]
+    assert full.calls == ["closed"]
+    assert manager.exporters == [listener]  # the complete ones
     assert [str(problem) for problem in manager.problems] == ["No space left on device"]
 
 
-def test_recorder_gets_the_finished_picture(listener):
+def test_recorder_gets_the_frame(listener):
     AnalyticsManager(recorder=listener).record(np.zeros((2, 2, 3)), [], 0.0)
-    assert listener.told == [("frame", [])]
+    assert listener.calls == [("frame", [])]
 
 
-def test_report_covers_every_line_and_zone():
-    zone = Zone([(0, 0), (9, 0), (9, 9)], "bus stop")
-    lines = [LineCrossingCounter((0, 1), (1, 1), name=n) for n in ("north", "south")]
-    text = AnalyticsManager([zone, *lines]).report()
+def test_report_has_every_line_and_zone():
+    lines = [LineCrossingCounter((0, 1), (1, 1), name=name) for name in ("north", "south")]
+    text = AnalyticsManager([Zone(SQUARE, "bus stop"), *lines]).report()
     assert all(name in text for name in ("bus stop", "north", "south"))
+
+
+def test_log_of_a_visit_with_an_alert(caplog):
+    zone = Zone(SQUARE, "bay", dwell_alert_s=1, grace_frames=0)
+    manager = AnalyticsManager([zone])
+    with caplog.at_level("INFO"):
+        watch(manager, [[INSIDE]] * 20)
+        events = manager.update(FrameContext([], 40, 4.0))
+    assert kinds(events) == ["dwell_clear", "zone_exit"]
+    assert [record.getMessage() for record in caplog.records] == [
+        "car 7 entered bay",
+        "car 7 has been in bay for 1 s",
+        "car 7 left bay after 2 s",
+    ]

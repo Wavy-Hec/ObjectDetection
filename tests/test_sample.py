@@ -26,13 +26,13 @@ def test_it_counts_what_a_person_counts():
 
     assert (eastbound.total_in, eastbound.total_out) == (35, 0)
     assert (westbound.total_in, westbound.total_out) == (34, 0)
-    # One pickup is parked on the shoulder all the time, though trucks pass in front of it.
+    # One pickup is parked on the shoulder all the time, and trucks pass in front of it.
     assert (shoulder.visits, shoulder.inside) == (1, 1)
-    assert [e.kind for e in events if "zone" in e.data] == ["zone_enter", "dwell"]
+    assert [e.kind for e in events if "zone" in e.data] == ["zone_enter", "stalled"]
     assert shoulder.longest_stay > 44
 
 
-def test_clip_and_boxes_belong_together():
+def test_video_and_boxes_match():
     boxes = sample.RecordedBoxes()
     with create_video_source(str(sample.VIDEO)) as video:
         assert (video.width, video.height) == Layout.load(sample.LAYOUT).frame
