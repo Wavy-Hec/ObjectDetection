@@ -1,18 +1,16 @@
-"""Core analytics types and geometry helpers.
-
-Every analyzer consumes a :class:`FrameContext` (built once per frame by the
-pipeline) and returns a list of :class:`Event` objects describing anything
-noteworthy that happened (a line crossing, a zone entry, ...).
-"""
+"""The classes and functions that all analyzers use."""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+import cv2
 import numpy as np
+
+from ..visualization import Canvas
 
 Point = tuple[float, float]
 
@@ -21,18 +19,17 @@ Point = tuple[float, float]
 class FrameContext:
     """Everything an analyzer needs about the current frame."""
 
-    tracks: list[Any]  # List[Track] (avoid hard import / circularity)
+    tracks: list[Any]  # flowcount.tracker.Track, or anything shaped like it
     frame_index: int
-    timestamp: float
-    fps: float = 0.0
-    frame: np.ndarray | None = None
+    timestamp: float  # seconds: video time for files, clock time for cameras
+    frame: np.ndarray | None = None  # as it came from the camera, nothing drawn on it
 
 
 @dataclass
 class Event:
-    """A noteworthy occurrence produced by an analyzer."""
+    """Something that happened, such as a crossing."""
 
-    kind: str  # "line_cross" | "zone_enter" | "zone_exit" | "dwell"
+    kind: str  # "line_cross", "wrong_way", "zone_enter", "zone_exit" or "dwell"
     track_id: int
     class_label: str
     frame_index: int
@@ -40,41 +37,61 @@ class Event:
     data: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> str:
-        extra = ", ".join(f"{k}={v}" for k, v in self.data.items())
-        return f"{self.kind}[{self.class_label}#{self.track_id}] {extra}".strip()
+        """What happened, in words."""
+        who = f"{self.class_label} {self.track_id}"
+        line, zone = self.data.get("line"), self.data.get("zone")
+        direction, dwell = self.data.get("direction"), how_long(self.data.get("dwell_s", 0))
+        return {
+            "line_cross": f"{who} crossed {line}, {direction}",
+            "wrong_way": f"{who} went the wrong way over {line}",
+            "zone_enter": f"{who} entered {zone}",
+            "zone_exit": f"{who} left {zone} after {dwell}",
+            "dwell": f"{who} has been in {zone} for {dwell}",
+        }.get(self.kind, f"{who}: {self.kind}")
 
 
 class Analyzer(ABC):
-    """Base class for per-frame analytics components."""
+    """Measures something about the vehicles. Make a subclass to measure something new."""
 
     @abstractmethod
     def update(self, ctx: FrameContext) -> list[Event]:
-        """Process one frame's tracks and return any events produced."""
-        raise NotImplementedError
+        """Look at the tracks of one frame, and return what happened."""
 
-    def draw(self, frame: np.ndarray) -> None:  # optional overlay
-        """Draw this analyzer's overlay onto ``frame`` (in place). No-op by default."""
-        return None
+    def draw(self, canvas: Canvas) -> None:  # noqa: B027 (optional)
+        """Draw onto the picture, if there is something to show. The pixels are canvas.frame."""
 
-    def save(self, path_prefix: str) -> str | None:
-        """Optionally persist an artifact (e.g. a heatmap image). No-op by default."""
-        return None
+    def finish(self) -> list[Event]:
+        """Called once at the end; return any last events."""
+        return []
+
+    def report(self) -> str:
+        """Text for the summary at the end, or nothing."""
+        return ""
 
 
-# ──────────────────────────── geometry helpers ────────────────────────────
+def how_long(seconds: float) -> str:
+    """A length of time in words: "42 s", or "12:30 min" once it gets long."""
+    seconds = round(seconds)
+    return f"{seconds} s" if seconds < 100 else f"{seconds // 60}:{seconds % 60:02} min"
+
+
+def box_size(track) -> float:
+    """Shorter side of a track's box, in pixels. Margins are a fraction of it."""
+    x1, y1, x2, y2 = track.bbox
+    return min(x2 - x1, y2 - y1)
 
 
 def orient(a: Point, b: Point, c: Point) -> float:
-    """Signed area * 2 of triangle (a, b, c). >0 = c left of a->b, <0 = right."""
+    """Which side of the line a -> b the point c is on.
+
+    Positive is the right-hand side when walking from a to b, as seen on screen
+    (image coordinates have y pointing down). The size is twice the area of abc.
+    """
     return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
 
 
 def segments_intersect(p1: Point, p2: Point, p3: Point, p4: Point) -> bool:
-    """True if segment p1-p2 properly intersects segment p3-p4.
-
-    Collinear/touching edge cases are intentionally treated as no-intersection
-    to avoid double counting at exact boundaries.
-    """
+    """True if the path p1-p2 crosses the line p3-p4."""
     d1 = orient(p3, p4, p1)
     d2 = orient(p3, p4, p2)
     d3 = orient(p1, p2, p3)
@@ -82,6 +99,17 @@ def segments_intersect(p1: Point, p2: Point, p3: Point, p4: Point) -> bool:
     return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
 
 
-def polygon_to_contour(polygon: Sequence[Point]) -> np.ndarray:
-    """Convert a list of points to an OpenCV contour (N,1,2) float32 array."""
-    return np.array(polygon, dtype=np.float32).reshape(-1, 1, 2)
+def save_picture(path: str | Path, picture: np.ndarray | None) -> bool:
+    """Write a picture, creating its folder. False if there is no picture to write."""
+    if picture is None:
+        return False
+    check_picture_name(path)
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(path), picture):
+        raise OSError(f"cannot write a picture to {path}")
+    return True
+
+
+def check_picture_name(path: str | Path) -> None:
+    if not str(path).lower().endswith((".jpg", ".jpeg", ".png")):
+        raise ValueError(f"cannot write a picture to {path} (use a name ending in .jpg or .png)")

@@ -1,51 +1,65 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowcount"
-version = "0.4.0"
-description = "Real-time traffic analytics: YOLO detection, ByteTrack-style tracking, line counts, zones, heatmaps, and a live web dashboard"
+dynamic = ["version"] # from flowcount/__init__.py
+description = "Count traffic in a video, webcam or IP camera: YOLO11 detection, tracking, counting lines, zones and a web dashboard"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { file = "LICENSE" }
+# FlowCount itself is MIT, the font OFL-1.1 and the sample clip CC BY 4.0.
+license = "MIT AND OFL-1.1 AND CC-BY-4.0"
+license-files = ["LICENSE", "flowcount/fonts/OFL.txt", "flowcount/sample/README.md"]
 authors = [{ name = "Hector Lugo" }]
-keywords = ["object-detection", "object-tracking", "yolo", "bytetrack", "traffic-analytics", "computer-vision"]
+keywords = ["traffic", "vehicle-counting", "object-tracking", "yolo", "computer-vision"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Image Recognition",
 ]
 dependencies = [
-    "numpy",
-    "scipy",
-    "filterpy",
-    "opencv-python",
-    "pyyaml",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "opencv-python>=4.8",
+    "pillow>=10",
+    "pyyaml>=6",
 ]
 
 [project.optional-dependencies]
-# Real YOLO inference (pulls torch). The synthetic demo/dashboard need none of this.
-yolo = ["ultralytics>=8.3"]
-web = ["fastapi", "uvicorn[standard]"]
-demo = ["imageio"]
-dev = ["pytest", "pytest-cov", "httpx", "ruff", "mypy", "pre-commit"]
+yolo = ["ultralytics>=8.3"] # finds real vehicles; brings PyTorch along
+web = ["fastapi>=0.110", "uvicorn[standard]>=0.29"] # the dashboard
+dev = [
+    "pytest>=8",
+    "pytest-cov",
+    "ruff==0.17.8", # the same version as in .pre-commit-config.yaml
+    "mypy",
+    "types-PyYAML",
+    "pre-commit",
+    "httpx2", # FastAPI's test client runs on it
+]
 
 [project.scripts]
 flowcount = "flowcount.cli:main"
-flowcount-web = "flowcount.web.server:main"
+flowcount-web = "flowcount.web:main"
 
 [project.urls]
 Repository = "https://github.com/Wavy-Hec/ObjectDetection"
+
+[tool.setuptools.dynamic]
+version = { attr = "flowcount.__version__" }
 
 [tool.setuptools.packages.find]
 include = ["flowcount*"]
 
 [tool.setuptools.package-data]
+"flowcount" = ["fonts/*"]
+"flowcount.sample" = ["*"]
 "flowcount.web" = ["static/*"]
 
 [tool.ruff]
@@ -53,30 +67,17 @@ target-version = "py310"
 line-length = 100
 
 [tool.ruff.lint]
-select = [
-    "E",   # pycodestyle errors
-    "F",   # pyflakes
-    "I",   # import sorting
-    "B",   # bugbear
-    "UP",  # pyupgrade
-    "SIM", # simplify
-]
-ignore = [
-    "E741", # ambiguous single-letter names (w/h/l are idiomatic in CV code)
-]
+select = ["E", "F", "I", "B", "UP", "SIM"]
 
 [tool.mypy]
 python_version = "3.10"
-ignore_missing_imports = true  # cv2 / filterpy / ultralytics ship no stubs
+ignore_missing_imports = true # scipy and ultralytics don't describe their types
 check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 
 [tool.coverage.run]
 source = ["flowcount"]
-omit = ["flowcount/web/static/*"]
-
-[tool.coverage.report]
-exclude_lines = ["if __name__ == .__main__.:", "pragma: no cover"]

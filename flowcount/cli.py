@@ -1,832 +1,458 @@
-#!/usr/bin/env python3
-"""
-FlowCount CLI — real-time tracking on webcam, video files, or streams.
+"""The ``flowcount`` command."""
 
-Usage (installed as the `flowcount` console script; `python main.py` also works):
-    # Live webcam, low latency
-    flowcount --input 0 --live
-
-    # Video file
-    flowcount --input video.mp4
-
-    # IP camera, with recording
-    flowcount --input rtsp://camera/stream --live --output tracked.mp4
-
-Defaults come from config.yaml (override with --config); any CLI flag you pass
-takes precedence over the config file.
-
-Controls:
-    q / ESC - Quit
-    p       - Pause/Resume
-    s       - Save current frame
-"""
+from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
+import os
+import signal
+import sqlite3
 import sys
 import time
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from flowcount.analytics import (
+from .analytics import (
+    ALERTS,
     AnalyticsManager,
-    CSVExporter,
+    Analyzer,
     EventClipRecorder,
     HeatmapAccumulator,
     LineCrossingCounter,
-    SQLiteExporter,
-    Zone,
-    ZoneManager,
+    LineStrip,
 )
-from flowcount.config import load_config
-from flowcount.detector import ObjectDetector
-from flowcount.logging_config import setup_logging
-from flowcount.pipeline import Pipeline
-from flowcount.tracker import Tracker
-from flowcount.video_source import LatestFrameGrabber, VideoSourceError, create_video_source
+from .analytics.base import check_picture_name, how_long, save_picture
+from .config import AppConfig
+from .layout import Layout
+from .logging_config import setup_logging
+from .options import (
+    add_shared_arguments,
+    build_detector,
+    build_tracker,
+    is_same_file,
+    open_exporters,
+    open_source,
+    pick_detect_every,
+    resolve_config,
+    usual_layout,
+)
+from .pipeline import Pipeline
+from .video_source import VideoSource
+from .video_writer import VideoWriter
+from .visualization import Canvas
 
-logger = logging.getLogger("objectdetection.main")
+logger = logging.getLogger(__name__)
 
-
-def add_overlays(
-    frame: np.ndarray, fps: float, num_detections: int, num_tracks: int, is_paused: bool = False
-):
-    """
-    Add FPS and statistics overlays to frame.
-
-    Args:
-        frame: Frame to overlay on
-        fps: Current FPS
-        num_detections: Number of detections
-        num_tracks: Number of tracks
-        is_paused: Whether system is paused
-    """
-    # FPS counter (top-left, green)
-    fps_text = f"FPS: {fps:.1f}"
-    cv2.putText(frame, fps_text, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
-
-    # Detection count
-    det_text = f"Detections: {num_detections}"
-    cv2.putText(frame, det_text, (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
-
-    # Track count
-    track_text = f"Tracks: {num_tracks}"
-    cv2.putText(frame, track_text, (10, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
-
-    # Paused indicator
-    if is_paused:
-        pause_text = "PAUSED"
-        cv2.putText(frame, pause_text, (10, 145), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 255), 3)
+# Seconds between progress messages.
+PROGRESS_EVERY_S = 5.0
 
 
-def save_frame(frame: np.ndarray, prefix: str = "frame") -> str:
-    """
-    Save frame to file.
-
-    Args:
-        frame: Frame to save
-        prefix: Filename prefix
-
-    Returns:
-        Saved filename
-    """
-    timestamp = time.strftime("%Y%m%d_%H%M%S")
-    filename = f"{prefix}_{timestamp}.jpg"
-    cv2.imwrite(filename, frame)
-    return filename
-
-
-def print_controls():
-    """Print keyboard controls."""
-    print("\n" + "=" * 60)
-    print("  KEYBOARD CONTROLS")
-    print("=" * 60)
-    print("  q / ESC  - Quit")
-    print("  p        - Pause/Resume")
-    print("  s        - Save current frame")
-    print("=" * 60 + "\n")
-
-
-# Predefined class presets for common use-cases.
-# Mixes COCO classes (detected by standard YOLOv8) and custom classes
-# (detected via YOLO-World open-vocabulary).
-CLASS_PRESETS = {
-    "lab": [
-        # People & safety
-        "person",
-        "tie",
-        "glasses",
-        "glove",
-        "hat",
-        "badge",
-        "lanyard",
-        "watch",
-        "shoe",
-        "wallet",
-        # Hand tools
-        "screwdriver",
-        "hammer",
-        "wrench",
-        "pliers",
-        "drill",
-        "saw",
-        "tape",
-        "ruler",
-        "key",
-        # Stationery
-        "pen",
-        "pencil",
-        "marker",
-        "scissors",
-        "stapler",
-        "eraser",
-        "notebook",
-        "book",
-        # Electronics
-        "laptop",
-        "cell phone",
-        "keyboard",
-        "mouse",
-        "remote",
-        "tv",
-        "headphones",
-        "cable",
-        "wire",
-        # Lab / desk items
-        "bottle",
-        "cup",
-        "mug",
-        "bowl",
-        "vase",
-        "clock",
-        "backpack",
-        "handbag",
-        "umbrella",
-        "chair",
-        # Vehicles (if window/outdoor)
-        "car",
-        "bicycle",
-        "motorcycle",
-        "bus",
-        "truck",
-        # Animals
-        "dog",
-        "cat",
-        "bird",
-    ],
-    "office": [
-        # People & accessories
-        "person",
-        "tie",
-        "glasses",
-        "watch",
-        "hat",
-        "badge",
-        "lanyard",
-        # Stationery
-        "pen",
-        "pencil",
-        "marker",
-        "scissors",
-        "stapler",
-        "ruler",
-        "eraser",
-        # Electronics
-        "laptop",
-        "cell phone",
-        "keyboard",
-        "mouse",
-        "remote",
-        "tv",
-        "headphones",
-        "cable",
-        # Desk items
-        "book",
-        "notebook",
-        "cup",
-        "mug",
-        "bottle",
-        "backpack",
-        "handbag",
-        "chair",
-        "clock",
-    ],
-    "tools": [
-        "person",
-        "screwdriver",
-        "hammer",
-        "wrench",
-        "pliers",
-        "drill",
-        "saw",
-        "tape",
-        "ruler",
-        "knife",
-        "scissors",
-        "key",
-        "cable",
-        "wire",
-        "glove",
-        "glasses",
-        "backpack",
-    ],
-    "traffic": [
-        # COCO-only vehicle/road classes -> standard YOLOv8 (no YOLO-World needed)
-        "car",
-        "truck",
-        "bus",
-        "motorcycle",
-        "bicycle",
-        "person",
-    ],
-    "general": [
-        # People & accessories
-        "person",
-        "tie",
-        "glasses",
-        "watch",
-        "hat",
-        "glove",
-        "shoe",
-        "badge",
-        "lanyard",
-        "wallet",
-        # Stationery & tools
-        "pen",
-        "pencil",
-        "marker",
-        "scissors",
-        "stapler",
-        "ruler",
-        "screwdriver",
-        "hammer",
-        "wrench",
-        "pliers",
-        "tape",
-        # Electronics
-        "laptop",
-        "cell phone",
-        "keyboard",
-        "mouse",
-        "remote",
-        "tv",
-        "headphones",
-        "cable",
-        # Everyday items
-        "book",
-        "notebook",
-        "cup",
-        "mug",
-        "bottle",
-        "backpack",
-        "handbag",
-        "umbrella",
-        "chair",
-        "clock",
-        "vase",
-        "key",
-        # Vehicles (if visible)
-        "car",
-        "bicycle",
-        "motorcycle",
-        "bus",
-        "truck",
-        # Animals
-        "dog",
-        "cat",
-        "bird",
-    ],
-}
-
-
-def parse_arguments():
-    """Parse command-line arguments.
-
-    Config-backed options default to ``None`` so we can tell whether the user
-    supplied them; when omitted, the value falls back to config.yaml.
-    """
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Real-time object tracking with webcam or video files",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        prog="flowcount",
+        description="Count traffic in a video, webcam or IP camera.",
+        epilog="Defaults are in config.yaml. In the window: q quits, p pauses, s saves a picture.",
     )
-
-    # Input/Output
     parser.add_argument(
         "--input",
         "-i",
         required=True,
-        help="Input source: 0 for webcam, a video file path, or a stream URL (rtsp://, http://)",
-    )
-    parser.add_argument("--output", "-o", default=None, help="Output video file path (optional)")
-    parser.add_argument(
-        "--config", default=None, help="Path to YAML config (default: ./config.yaml)"
-    )
-    parser.add_argument(
-        "--log-level", default="INFO", help="Logging level (DEBUG, INFO, WARNING, ERROR)"
+        help="a video file, 0 for a webcam, rtsp://..., or the word sample for the clip that "
+        "comes with FlowCount",
     )
 
-    # Detection (None -> fall back to config.yaml)
-    parser.add_argument(
-        "--model",
-        "-m",
-        default=None,
-        help="YOLO model to use (e.g. yolo11n.pt, yolo11s.pt, "
-        "yolov8n.pt ... yolov8x.pt, or "
-        "yolov8l-worldv2.pt for open-vocabulary)",
-    )
-    parser.add_argument(
-        "--confidence", type=float, default=None, help="Detection confidence threshold"
-    )
-    parser.add_argument(
-        "--imgsz",
-        type=int,
-        default=None,
-        help="Inference image size (lower = faster; default from config)",
-    )
-    parser.add_argument(
-        "--device", default=None, help="Inference device: auto, cuda, cuda:N, or cpu"
-    )
-    parser.add_argument(
-        "--segmentation", action="store_true", help="Enable segmentation masks (off by default)"
-    )
-
-    # Live / performance
-    parser.add_argument(
-        "--detect-every",
-        type=int,
-        default=None,
-        metavar="N",
-        help="Run detection on every Nth frame only; tracks coast "
-        "on Kalman prediction in between (big FPS lever on CPU)",
-    )
-    parser.add_argument(
-        "--live",
-        action="store_true",
-        help="Low-latency live mode for webcam/stream sources: "
-        "capture on a background thread and drop stale "
-        "frames; defaults --detect-every to 3",
-    )
-
-    # Tracking (None -> fall back to config.yaml)
-    parser.add_argument(
-        "--max-age",
-        type=int,
-        default=None,
-        help="Maximum frames to keep track alive without detection",
-    )
-    parser.add_argument("--min-hits", type=int, default=None, help="Minimum hits to confirm track")
-    parser.add_argument(
-        "--iou-threshold", type=float, default=None, help="IOU threshold for tracking"
-    )
-
-    # Features
-    parser.add_argument(
-        "--trajectories",
-        action="store_true",
-        help="Enable trajectory visualization (off by default)",
-    )
-    parser.add_argument("--no-speed", action="store_true", help="Disable speed overlay")
-
-    # Display
-    parser.add_argument(
-        "--no-display", action="store_true", help="Disable display window (headless mode)"
-    )
-
-    # Analytics & events (Phase 2)
-    parser.add_argument(
+    group = parser.add_argument_group("what to count")
+    group.add_argument(
         "--count-line",
         action="append",
-        metavar="x1,y1,x2,y2",
-        help="Add a line-crossing counter (repeatable). Example: --count-line 0,300,640,300",
+        default=[],
+        metavar="X1,Y1,X2,Y2",
+        help="count what crosses this line, in pixels or percent: 0,50%%,100%%,50%% goes across "
+        "the middle. Standing on the first point and looking at the second, crossing to your "
+        "right is 'in'. Can be repeated",
     )
-    parser.add_argument(
+    group.add_argument(
         "--expect-direction",
         choices=["in", "out"],
-        default=None,
-        help="Expected crossing direction for all count lines; crossings the "
-        "other way raise a WRONG WAY alert (red flash + wrong_way event)",
+        help="alert on anything that crosses a --count-line the other way; goes for all of them",
     )
-    parser.add_argument(
+    group.add_argument(
         "--zone",
         action="append",
-        metavar="x1,y1,x2,y2,...",
-        help="Add a polygon zone for occupancy/dwell (repeatable, "
-        ">=3 points). Example: --zone 100,100,300,100,300,300,100,300",
+        default=[],
+        metavar="X1,Y1,X2,Y2,...",
+        help="watch the area between these points (3 or more). Can be repeated",
     )
-    parser.add_argument(
+    group.add_argument(
         "--dwell",
         type=float,
-        default=None,
         metavar="SECONDS",
-        help="Emit a dwell event when an object stays in a zone this long",
+        help="alert on anything that stays in a --zone this long; goes for all of them",
     )
-    parser.add_argument(
-        "--heatmap", action="store_true", help="Accumulate an activity heatmap (saved on exit)"
+    group.add_argument(
+        "--layout",
+        metavar="FILE",
+        help="lines and zones drawn in the dashboard (default: those drawn for this video)",
     )
-    parser.add_argument(
-        "--export-csv", default=None, metavar="PATH", help="Export per-frame tracks + events to CSV"
+
+    group = parser.add_argument_group("what to save")
+    group.add_argument("--output", "-o", metavar="FILE", help="the annotated video (.mp4)")
+    group.add_argument("--export-csv", metavar="FILE", help="every vehicle and event, as CSV")
+    group.add_argument("--export-db", metavar="FILE", help="the same in a SQLite database")
+    group.add_argument(
+        "--heatmap",
+        nargs="?",
+        const="heatmap.jpg",
+        metavar="FILE",
+        help="a picture of where vehicles spend their time (default name: heatmap.jpg)",
     )
-    parser.add_argument(
-        "--export-db",
-        default=None,
-        metavar="PATH",
-        help="Export tracks + events to a SQLite database",
+    group.add_argument(
+        "--strip",
+        metavar="FILE",
+        help="a picture of everything that crossed the line, to check the count by eye",
     )
-    parser.add_argument(
+    clips = group.add_mutually_exclusive_group()
+    clips.add_argument(
         "--record-events",
-        default=None,
         metavar="DIR",
-        help="Record event-triggered clips (pre/post roll) into DIR",
+        help="short clips of what happens; events close together share one",
+    )
+    clips.add_argument(
+        "--record-alerts",
+        metavar="DIR",
+        help="the same, but only for wrong-way drivers and long stays",
     )
 
-    # Class filter
+    group = parser.add_argument_group("picture")
+    group.add_argument("--no-display", action="store_true", help="don't open a window")
+    group.add_argument("--trails", action="store_true", help="draw the path of every vehicle")
+    group.add_argument("--show-speed", action="store_true", help="show speeds, in pixels per frame")
+    group.add_argument("--segmentation", action="store_true", help="fill the shape of each vehicle")
+
+    add_shared_arguments(parser)
     parser.add_argument(
-        "--classes",
-        nargs="+",
-        default=None,
-        help="Only detect these classes (e.g. --classes person "
-        "tie pen screwdriver). If any class is not in COCO, "
-        "YOLO-World is used automatically. Default: all classes",
-    )
-    parser.add_argument(
-        "--preset",
-        choices=list(CLASS_PRESETS.keys()) + ["none"],
-        default=None,
-        help="Use a predefined class set: "
-        "traffic (vehicles + people, COCO-only - the default when neither "
-        "--classes nor config target_classes is set), "
-        "lab (broad lab/workshop detection), "
-        "office (desk/stationery/electronics), "
-        "tools (hand tools/hardware), "
-        "general (broad everyday mix). "
-        "Use --preset none to detect all COCO classes. "
-        "Overridden by --classes if both are given.",
+        "--log-level",
+        default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="how much to report while it runs (default: INFO)",
     )
 
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.expect_direction and not args.count_line:
+        parser.error("--expect-direction needs a --count-line")
+    if args.dwell and not args.zone:
+        parser.error("--dwell needs a --zone")
+    return args
 
 
-def resolve_target_classes(args, cfg):
-    """Resolve which classes to detect from CLI args then config.
-
-    Priority: --classes > explicit --preset > config target_classes > the
-    'traffic' preset. --preset none detects all COCO classes.
-    """
-    if args.classes:
-        target = set(args.classes)
-        logger.info("Filtering for classes: %s", target)
-        return target
-    if args.preset == "none":
-        logger.info("Detecting all COCO classes (--preset none)")
-        return None
-    if args.preset:
-        target = set(CLASS_PRESETS[args.preset])
-        logger.info("Using preset '%s' (%d classes)", args.preset, len(target))
-        return target
-    if cfg.detector.target_classes:
-        target = set(cfg.detector.target_classes)
-        logger.info("Using config target_classes (%d classes)", len(target))
-        return target
-    target = set(CLASS_PRESETS["traffic"])
-    logger.info("Using default preset 'traffic' (%d classes)", len(target))
-    return target
+def parse_points(text: str, width: int, height: int) -> list[list[float]]:
+    """Read "0,50%,1280,360" as points; percentages are of the width or the height."""
+    numbers = []
+    for i, part in enumerate(text.split(",")):
+        size = height if i % 2 else width
+        try:
+            number = float(part.strip().removesuffix("%"))
+        except ValueError:
+            raise ValueError(f"{part!r} in {text!r} is not a number") from None
+        numbers.append(number * size / 100 if part.strip().endswith("%") else number)
+    if len(numbers) % 2:
+        raise ValueError(f"{text!r} should be pairs of x,y, but has {len(numbers)} numbers")
+    return [[x, y] for x, y in zip(numbers[::2], numbers[1::2], strict=True)]
 
 
-def _parse_points(spec):
-    """Parse 'x1,y1,x2,y2,...' into a list of (x, y) float tuples."""
-    nums = [float(v) for v in spec.replace(";", ",").split(",") if v.strip() != ""]
-    if len(nums) % 2 != 0:
-        raise ValueError(f"Expected an even number of coordinates, got: {spec!r}")
-    return list(zip(nums[0::2], nums[1::2], strict=True))
+def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
+    """Lines and zones from --layout, --count-line and --zone; without any, the usual ones."""
+    if not (args.layout or args.count_line or args.zone):
+        return usual_layout(args, source)
+    width, height = source.width, source.height
+    start = Layout.load(args.layout) if args.layout else Layout((width, height))
+    data = start.scaled_to(width, height).to_dict()
+    for text in args.count_line:
+        points = parse_points(text, width, height)
+        data["lines"].append({"points": points, "expect": args.expect_direction})
+    for text in args.zone:
+        data["zones"].append({"points": parse_points(text, width, height), "dwell": args.dwell})
+    return Layout.from_dict(data)
 
 
-def build_analytics(args, props):
-    """Build an AnalyticsManager from CLI flags, or None if none were given."""
-    analyzers = []
-    exporters = []
-    recorder = None
-
-    for i, spec in enumerate(args.count_line or [], 1):
-        pts = _parse_points(spec)
-        if len(pts) != 2:
-            raise ValueError(f"--count-line needs exactly 2 points, got {len(pts)}")
-        analyzers.append(
-            LineCrossingCounter(
-                pts[0], pts[1], name=f"line{i}", expected_direction=args.expect_direction
-            )
+def check_options_make_sense(args: argparse.Namespace, layout: Layout, output: str | None) -> None:
+    """Stop now if the options can't work, and not after the whole video."""
+    if output and not output.lower().endswith((".mp4", ".avi", ".mkv", ".mov")):
+        raise ValueError(f"cannot write video to {output} (use a name ending in .mp4)")
+    for path in (args.heatmap, args.strip):
+        if path:
+            check_picture_name(path)
+    if not (layout.lines or layout.zones):
+        raise ValueError("nothing to count: the layout has no lines and no zones")
+    if args.strip and not layout.lines:
+        raise ValueError("--strip needs a counting line")
+    alerts = [line.expect for line in layout.lines] + [zone.dwell for zone in layout.zones]
+    if args.record_alerts and not any(alerts):
+        raise ValueError(
+            "--record-alerts needs something to alert on: --expect-direction or --dwell"
         )
 
-    zones = []
-    for i, spec in enumerate(args.zone or [], 1):
-        pts = _parse_points(spec)
-        if len(pts) < 3:
-            raise ValueError(f"--zone needs at least 3 points, got {len(pts)}")
-        zones.append(Zone(name=f"zone{i}", polygon=pts, dwell_threshold_s=args.dwell))
-    if zones:
-        analyzers.append(ZoneManager(zones))
 
+def build_analytics(
+    args: argparse.Namespace, config: AppConfig, source: VideoSource, layout: Layout
+) -> AnalyticsManager:
+    analyzers = layout.analyzers(grace_frames=config.tracker.max_age)
     if args.heatmap:
         analyzers.append(HeatmapAccumulator())
-    if args.export_csv:
-        exporters.append(CSVExporter(args.export_csv))
-    if args.export_db:
-        exporters.append(SQLiteExporter(args.export_db))
-    if args.record_events:
-        recorder = EventClipRecorder(args.record_events, fps=props["fps"])
-
-    if not (analyzers or exporters or recorder):
-        return None
-    logger.info(
-        "Analytics enabled: %d analyzers, %d exporters, recorder=%s",
-        len(analyzers),
-        len(exporters),
-        recorder is not None,
-    )
-    return AnalyticsManager(analyzers, exporters, recorder)
-
-
-def main():
-    """Main application entry point."""
-
-    # Parse arguments and set up logging/config
-    args = parse_arguments()
-    setup_logging(args.log_level)
-    cfg = load_config(args.config)
-
-    # Resolve effective settings: CLI flag overrides config, config overrides built-in.
-    model = args.model or cfg.detector.model_name
-    confidence = (
-        args.confidence if args.confidence is not None else cfg.detector.confidence_threshold
-    )
-    imgsz = args.imgsz if args.imgsz is not None else cfg.detector.image_size
-    device = args.device or cfg.detector.device
-    detect_every = args.detect_every if args.detect_every is not None else (3 if args.live else 1)
-    max_age = args.max_age if args.max_age is not None else cfg.tracker.max_age
-    min_hits = args.min_hits if args.min_hits is not None else cfg.tracker.min_hits
-    iou_threshold = (
-        args.iou_threshold if args.iou_threshold is not None else cfg.tracker.iou_threshold
-    )
-    show_trajectory = args.trajectories or cfg.visualization.show_trails
-    show_speed = not args.no_speed
-    output_path = args.output or cfg.video.output_path
-    display = (not args.no_display) and cfg.video.display
-
-    print("\n" + "=" * 60)
-    print("  REAL-TIME MULTI-OBJECT TRACKING")
-    print("=" * 60)
-
-    video_source = None
+    if args.strip:
+        lines = [a for a in analyzers if isinstance(a, LineCrossingCounter)]
+        # They go into one picture, and a .jpg can't be higher than 65,535 pixels.
+        rows = min(LineStrip.MAX_ROWS, 300 // len(lines))
+        analyzers += [LineStrip(line, rows) for line in lines]
     recorder = None
-    pipeline = None
-    analytics = None
-    frame_count = 0
-
-    try:
-        # 1. Create video source
-        logger.info("[1/4] Initializing video source...")
-        video_source = create_video_source(
-            args.input,
-            webcam_width=cfg.video.webcam_width,
-            webcam_height=cfg.video.webcam_height,
-            webcam_fps=cfg.video.webcam_fps,
+    if folder := args.record_alerts or args.record_events:
+        recorder = EventClipRecorder(
+            folder,
+            fps=source.fps,
+            before_s=config.video.clip_seconds_before,
+            after_s=config.video.clip_seconds_after,
+            only=ALERTS if args.record_alerts else None,
         )
-        props = video_source.get_properties()
+    return AnalyticsManager(analyzers, open_exporters(args, source), recorder)
 
-        # Live mode: capture on a background thread and drop stale frames so
-        # slow inference never builds up camera latency. Only meaningful for
-        # unbounded sources (webcam/stream) — files are read frame by frame.
-        is_live = args.live and props["total_frames"] == -1
-        if is_live:
-            video_source = LatestFrameGrabber(video_source)
-            if args.output or args.record_events:
-                logger.warning(
-                    "--live drops frames to stay current, but recordings are "
-                    "written at the camera's %s FPS — output timing will run "
-                    "fast if processing is slower than the camera",
-                    props["fps"],
-                )
-        elif args.live:
-            logger.warning("--live has no effect on video files; ignoring")
-            if args.detect_every is None:
-                detect_every = 1  # undo --live's implied detect-every default
 
-        # 2. Initialize detector
-        logger.info("[2/4] Initializing detector...")
-        target_classes = resolve_target_classes(args, cfg)
-        detector = ObjectDetector(
-            model_name=model,
-            conf_threshold=confidence,
-            img_size=imgsz,
-            use_segmentation=args.segmentation,
-            target_classes=target_classes,
-            use_half=cfg.detector.use_half,
-            device=device,
-        )
+class Window:
+    """The picture on screen, and its keys: q or Esc quits, p pauses, s saves a picture."""
 
-        # 3. Initialize tracker
-        logger.info("[3/4] Initializing tracker...")
-        tracker = Tracker(
-            max_age=max_age,
-            min_hits=min_hits,
-            iou_threshold=iou_threshold,
-            class_aware=cfg.tracker.class_aware,
-            track_high_thresh=cfg.tracker.track_high_thresh,
-            track_low_thresh=cfg.tracker.track_low_thresh,
-            output_coast=cfg.tracker.output_coast,
-        )
+    TITLE = "FlowCount"
 
-        # Build analytics (line counters, zones, heatmap, exporters, recorder)
-        analytics = build_analytics(args, props)
+    def __init__(self):
+        cv2.namedWindow(self.TITLE, cv2.WINDOW_NORMAL)
 
-        # Build the reusable pipeline (detect -> track -> analytics -> annotate)
+    @staticmethod
+    def is_possible() -> bool:
+        """Without a screen OpenCV doesn't raise an error on Linux, it ends the program."""
+        if not sys.platform.startswith("linux"):
+            return True
+        return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+    def show(self, frame: np.ndarray, status: str) -> bool:
+        """Show one frame. Waits here while paused. False means quit."""
+        view = frame.copy()
+        Canvas(view).label(status, [(12, 12)])
+        cv2.imshow(self.TITLE, view)
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord("p"):
+            Canvas(view).label("Paused. Press p to go on", [(12, 12)])
+            cv2.imshow(self.TITLE, view)
+            while (key := cv2.waitKey(100) & 0xFF) not in (ord("p"), ord("q"), 27):
+                pass
+        if key == ord("s"):
+            now = time.time_ns() // 1_000_000  # milliseconds
+            name = f"flowcount_{time.strftime('%Y%m%d_%H%M%S')}_{now % 1000:03}.jpg"
+            saved = cv2.imwrite(name, frame)
+            logger.info("Saved %s" if saved else "Could not save %s", name)
+        return key not in (ord("q"), 27)
+
+    def wait(self, seconds: float) -> bool:
+        """Keep the window alive while there is nothing new to show. False means quit."""
+        return cv2.waitKey(int(seconds * 1000)) & 0xFF not in (ord("q"), 27)
+
+    def close(self) -> None:
+        cv2.destroyAllWindows()
+
+
+def run(args: argparse.Namespace) -> None:
+    config = resolve_config(args)
+    output = args.output or config.video.output_path
+    for path in (output, args.export_csv, args.export_db, args.heatmap, args.strip):
+        if path and is_same_file(path, args.input):
+            raise ValueError(f"{path} is the input video itself, and would be overwritten")
+
+    source = open_source(args, config)
+    with source:
+        # Everything that can go wrong comes before the first output is opened,
+        # so that a typo can't empty the results of an earlier run.
+        layout = choose_layout(args, source)
+        check_options_make_sense(args, layout, output)
+        detector = build_detector(args, config)
+        detector.load()
+        every = args.detect_every or 1
+        if args.live and source.is_live and not args.detect_every:
+            ok, frame = source.read()
+            every = pick_detect_every(detector, frame, source.fps) if ok else 1
+
+        window = None
+        if config.video.display and not args.no_display:
+            if Window.is_possible():
+                window = Window()
+            else:
+                logger.warning("There is no screen, so no window. (--no-display hides this)")
+        if output:  # opened to add to it: finds a wrong folder, and keeps what is in the file
+            Path(output).parent.mkdir(parents=True, exist_ok=True)
+            open(output, "ab").close()
+            if not os.path.getsize(output):
+                os.remove(output)
+        analytics = build_analytics(args, config, source, layout)
+        writer = VideoWriter(output, source.fps, (source.width, source.height)) if output else None
         pipeline = Pipeline(
             detector,
-            tracker,
-            show_speed=show_speed,
-            show_trajectory=show_trajectory,
-            draw_masks=args.segmentation,
+            build_tracker(config),
             analytics_manager=analytics,
-            detect_every=detect_every,
+            show_trails=args.trails or config.visualization.show_trails,
+            show_speed=args.show_speed,
+            detect_every=every,
         )
-        if detect_every > 1:
-            logger.info("Detecting every %d frames; tracks coast in between", detect_every)
-
-        # 4. Setup display and recording
-        logger.info("[4/4] Setting up display and recording...")
-
-        window_name = "Object Tracking"
-        if display:
-            cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
-
-        if output_path:
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            recorder = cv2.VideoWriter(
-                output_path, fourcc, props["fps"], (props["width"], props["height"])
+        frames, seconds = 0, 0.0
+        try:
+            frames, seconds = watch(
+                source, pipeline, window, writer, analytics.recorder, config.video.fps_limit
             )
-            if not recorder.isOpened():
-                logger.warning("Could not open video writer for %s", output_path)
-                recorder = None
-            else:
-                logger.info("Recording to: %s", output_path)
+        finally:
+            if writer and not analytics.attempt(writer.close):
+                writer = None
+            if window:
+                window.close()
+            analytics.finish()
+            print_summary(analytics, writer, frames, seconds)
+            # After the totals: nothing that goes wrong with a picture can cost them.
+            save_pictures(args, analytics.analyzers)
+        if analytics.problems:
+            raise analytics.problems[0]
 
-        # Print controls
-        print_controls()
 
-        # Print startup info
-        print("=" * 60)
-        print("  SYSTEM READY")
-        print("=" * 60)
-        print(f"  Source: {props['source_type']}")
-        print(f"  Resolution: {props['width']}x{props['height']}")
-        print(f"  FPS Target: {props['fps']}")
-        print(f"  Detection: {model} (conf={confidence})")
-        if target_classes:
-            print(f"  Classes: {', '.join(sorted(target_classes))}")
-            if detector.is_world_model:
-                print("  Mode: YOLO-World open-vocabulary")
-        else:
-            print(f"  Classes: ALL ({len(detector.class_names)} classes)")
-        print(f"  Segmentation: {'Enabled' if args.segmentation else 'Disabled'}")
-        print(f"  Trajectories: {'Enabled' if show_trajectory else 'Disabled'}")
-        print(f"  Speed: {'Enabled' if show_speed else 'Disabled'}")
-        print(f"  Analytics: {'Enabled' if analytics else 'Disabled'}")
-        print("=" * 60 + "\n")
+def watch(
+    source: VideoSource,
+    pipeline: Pipeline,
+    window: Window | None,
+    writer: VideoWriter | None,
+    recorder: EventClipRecorder | None,
+    fps_limit: float | None,
+) -> tuple[int, float]:
+    """Process frames until the video ends or someone stops it.
 
-        # Main processing loop
-        is_paused = False
-        is_file = props["source_type"] == "file"
-        fps_limit = cfg.video.fps_limit
-
-        print("Processing... Press 'q' to quit\n")
-
-        while video_source.is_opened():
-            loop_start = time.time()
-
-            # Handle pause BEFORE reading: consuming frames while paused would
-            # silently skip video content. The paused frame stays on screen
-            # (with its PAUSED banner drawn when the pause key was pressed).
-            if is_paused:
-                key = cv2.waitKey(100) & 0xFF
-                if key == ord("p") or key == ord("P"):
-                    is_paused = False
-                    logger.info("Resumed")
-                elif key == ord("q") or key == ord("Q") or key == 27:
-                    logger.info("Quit requested")
+    Returns how many frames, and how many seconds that took.
+    """
+    frames, camera_is_down, reached_the_end = 0, False, False
+    started = last_message = time.monotonic()
+    # Drawing is the slowest part after YOLO, so skip it when nobody will see it.
+    draw = bool(window or writer or recorder)
+    try:
+        while True:
+            frame_started = time.monotonic()
+            ok, frame = source.read()
+            if not ok or frame is None:
+                if not source.is_live:
+                    reached_the_end = True
                     break
+                if not camera_is_down:
+                    logger.warning("No picture from %s. Trying until it is back", source.name)
+                camera_is_down = True
+                if window and not window.wait(1.0):
+                    break
+                if not window:
+                    time.sleep(1.0)
                 continue
+            camera_is_down = False
+            frames += 1
 
-            # Read frame
-            ret, frame = video_source.read()
-            if not ret:
-                logger.info("End of video stream")
+            result = pipeline.process_frame(frame, annotate=draw, timestamp=source.timestamp)
+            if writer:
+                writer.write(result.frame, source.timestamp)
+            status = f"{result.fps:.0f} fps   {len(result.tracks)} in view"
+            if window and not window.show(result.frame, status):
                 break
 
-            frame_count += 1
-
-            # Detect -> track -> annotate (single reusable code path). File
-            # sources use media time so dwell/speed reflect video time, not
-            # how fast this machine processes it.
-            media_ts = frame_count / props["fps"] if is_file else None
-            result = pipeline.process_frame(frame, timestamp=media_ts)
-            processed_frame = result.frame
-
-            # Add FPS / count overlays (CLI-specific presentation)
-            add_overlays(
-                processed_frame,
-                result.stats.fps,
-                result.stats.num_detections,
-                result.stats.num_tracks,
-                False,
-            )
-
-            # Display
-            if display:
-                cv2.imshow(window_name, processed_frame)
-
-            # Record
-            if recorder:
-                recorder.write(processed_frame)
-
-            # Progress (for video files; some containers report no frame count)
-            if is_file and frame_count % 30 == 0 and props["total_frames"] > 0:
-                progress = (frame_count / props["total_frames"]) * 100
-                logger.info(
-                    "Progress: %.1f%% | Frame %d/%d | FPS: %.1f | Tracks: %d",
-                    progress,
-                    frame_count,
-                    props["total_frames"],
-                    result.stats.fps,
-                    result.stats.num_tracks,
-                )
-
-            # Handle keyboard (only meaningful when a window exists)
-            key = (cv2.waitKey(1) & 0xFF) if display else 0xFF
-
-            if key == ord("q") or key == ord("Q") or key == 27:
-                logger.info("Quit requested")
-                break
-            elif key == ord("p") or key == ord("P"):
-                is_paused = True
-                logger.info("Paused (press 'p' to resume)")
-                if display:
-                    paused_view = processed_frame.copy()
-                    add_overlays(
-                        paused_view,
-                        result.stats.fps,
-                        result.stats.num_detections,
-                        result.stats.num_tracks,
-                        True,
-                    )
-                    cv2.imshow(window_name, paused_view)
-            elif key == ord("s") or key == ord("S"):
-                filename = save_frame(processed_frame)
-                logger.info("Saved: %s", filename)
-
-            # Optional processing-rate cap (e.g. play files at real time)
+            now = time.monotonic()
+            if now - last_message > PROGRESS_EVERY_S:
+                last_message = now
+                share = f" of {source.total_frames:,}" if source.total_frames else ""
+                logger.info("%s%s frames, %.0f fps", f"{frames:,}", share, result.fps)
             if fps_limit:
-                budget = 1.0 / fps_limit - (time.time() - loop_start)
-                if budget > 0:
-                    time.sleep(budget)
-
-        # Summary
-        avg_fps = pipeline.fps_tracker.average_fps if pipeline else 0.0
-        print("\n" + "=" * 60)
-        print("  PROCESSING COMPLETE")
-        print("=" * 60)
-        print(f"  Total frames: {frame_count}")
-        print(f"  Average FPS: {avg_fps:.2f}")
-        if recorder:
-            print(f"  Output saved: {output_path}")
-        print("=" * 60 + "\n")
-
-    except VideoSourceError as e:
-        logger.error("Error: %s", e)
-        print("\nTroubleshooting:")
-        print("  • For webcam: Make sure camera is connected and not in use")
-        print("  • For video: Check file path and format (MP4, AVI, MOV)")
-        return 1
-
+                time.sleep(max(0.0, 1 / fps_limit - (now - frame_started)))
     except KeyboardInterrupt:
-        logger.info("Interrupted by user")
+        logger.info("Stopped")
+    if reached_the_end and not frames:
+        raise OSError(f"no picture in {source.name} can be read. It may be damaged")
+    if reached_the_end:
+        # In seconds, because phones and screen recorders leave out frames.
+        length = source.total_frames / source.fps
+        if source.timestamp + 1 / source.fps < 0.9 * length:
+            ended, whole = how_long(source.timestamp), how_long(length)
+            logger.warning("%s ended after %s of %s; it may be damaged", source.name, ended, whole)
+    return frames, time.monotonic() - started
 
-    except Exception as e:
-        logger.exception("Unexpected error: %s", e)
+
+def say(text: str) -> None:
+    """Print, if there is still somewhere to print to: the terminal may have been closed."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
+
+
+def print_summary(
+    analytics: AnalyticsManager, writer: VideoWriter | None, frames: int, seconds: float
+) -> None:
+    """The totals, and the files that were saved along the way."""
+    say(f"\n{analytics.report()}\n")
+    if seconds:
+        say(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
+
+    if writer and writer.frames_written:
+        say(f"Saved {writer.path}")
+    for exporter in analytics.exporters:
+        for path in exporter.files:
+            say(f"Saved {path}")
+    for path in analytics.recorder.clips if analytics.recorder else []:
+        say(f"Saved {path}")
+
+
+def save_pictures(args: argparse.Namespace, analyzers: list[Analyzer]) -> None:
+    """The heatmap and the strip, which are only complete at the end."""
+    for analyzer in analyzers:
+        if isinstance(analyzer, HeatmapAccumulator):
+            saved = analyzer.save(args.heatmap)
+            nothing = "No heatmap saved, because no vehicle was seen"
+            say(f"Saved {args.heatmap}" if saved else nothing)
+    strips = [a for a in analyzers if isinstance(a, LineStrip) and a.columns]
+    if strips:
+        save_picture(args.strip, np.concatenate([strip.render() for strip in strips]))
+        full = f" (it shows the first {how_long(strips[0].seconds)})" if strips[0].is_full else ""
+        say(f"Saved {args.strip}{full}")
+
+
+def end_by(signum: int) -> None:
+    """End the way a stopped program should. A shell then also stops a loop over many videos."""
+    with contextlib.suppress(OSError):
+        sys.stdout.flush()
+    signal.signal(signum, signal.SIG_DFL)
+    signal.raise_signal(signum)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    setup_logging(args.log_level)
+    if hasattr(sys.stdout, "reconfigure"):  # a name Windows can't print must not cost the totals
+        sys.stdout.reconfigure(errors="replace")
+
+    # Ctrl+C, `kill`, a shutdown and a closed terminal all save everything first.
+    stopped_by: list[int] = []
+
+    def stop(signum, frame) -> None:
+        stopped_by.append(signum)
+        if len(stopped_by) != 2:  # a second Ctrl+C must not interrupt the saving; a third one may
+            raise KeyboardInterrupt
+
+    for name in ("SIGINT", "SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)  # Windows has no SIGHUP
+        if number and signal.getsignal(number) != signal.SIG_IGN:  # nohup ignores it, so do we
+            signal.signal(number, stop)
+    try:
+        run(args)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error) as problem:
+        print(f"flowcount: {problem}", file=sys.stderr)
         return 1
-
-    finally:
-        # Cleanup
-        logger.info("Cleaning up...")
-        if analytics is not None:
-            analytics.save("output")  # e.g. output_heatmap.jpg
-            analytics.close()
-        if video_source is not None:
-            video_source.release()
-        if recorder:
-            recorder.release()
-        cv2.destroyAllWindows()
-        logger.info("Done")
-
+    except KeyboardInterrupt:
+        pass  # stopped before the first frame, so there is nothing to save
+    if stopped_by:
+        end_by(stopped_by[0])
     return 0
 
 

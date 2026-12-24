@@ -1,158 +1,77 @@
-"""
-Object detection module using YOLOv8 and YOLO-World models.
+"""Finds vehicles in a frame with YOLO.
 
-This module loads a pre-trained YOLO model from Ultralytics and provides
-a detection function. Two modes are supported:
+Three kinds of model work:
 
-  1. **Standard YOLOv8** – Detects the 80 COCO classes (person, car, tie,
-     scissors, etc.) with high speed and accuracy.
-  2. **YOLO-World (open-vocabulary)** – Detects *any* object you name,
-     including classes outside COCO like "pen", "screwdriver", "wrench",
-     "pliers", etc.  Automatically activated when custom classes that are
-     not in COCO are requested.
+* YOLO11 (or YOLOv8, YOLO26) knows 80 things: car, truck, person and so on. The
+  list is called COCO, after the pictures the models were trained on.
+* YOLO-World looks for anything you name, such as "forklift". It is much slower,
+  and used only when you ask for something that is not on that list.
+* A model you trained yourself knows whatever you taught it.
 """
+
+from __future__ import annotations
 
 import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
+from .boxes import overlap
+
 logger = logging.getLogger(__name__)
 
-# NOTE: ``torch`` and ``ultralytics`` are imported lazily inside
-# ``ObjectDetector.__init__`` so that importing this module (e.g. just for the
-# ``Detection`` dataclass or the pure ``needs_yolo_world`` / NMS helpers) does
-# not pull in the full ML stack.
+# torch and ultralytics take seconds to import, so ObjectDetector loads them only
+# when it is first used. Everything else here works without them installed.
+
+_COCO = (
+    "person, bicycle, car, motorcycle, airplane, bus, train, truck, boat, traffic light, "
+    "fire hydrant, stop sign, parking meter, bench, bird, cat, dog, horse, sheep, cow, "
+    "elephant, bear, zebra, giraffe, backpack, umbrella, handbag, tie, suitcase, frisbee, "
+    "skis, snowboard, sports ball, kite, baseball bat, baseball glove, skateboard, "
+    "surfboard, tennis racket, bottle, wine glass, cup, fork, knife, spoon, bowl, banana, "
+    "apple, sandwich, orange, broccoli, carrot, hot dog, pizza, donut, cake, chair, "
+    "couch, potted plant, bed, dining table, toilet, tv, laptop, mouse, remote, keyboard, "
+    "cell phone, microwave, oven, toaster, sink, refrigerator, book, clock, vase, "
+    "scissors, teddy bear, hair drier, toothbrush"
+)
+COCO_CLASSES: set[str] = set(_COCO.split(", "))
 
 
-# All 80 COCO class names (used to decide if YOLO-World is needed)
-COCO_CLASSES: set[str] = {
-    "person",
-    "bicycle",
-    "car",
-    "motorcycle",
-    "airplane",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "traffic light",
-    "fire hydrant",
-    "stop sign",
-    "parking meter",
-    "bench",
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-    "backpack",
-    "umbrella",
-    "handbag",
-    "tie",
-    "suitcase",
-    "frisbee",
-    "skis",
-    "snowboard",
-    "sports ball",
-    "kite",
-    "baseball bat",
-    "baseball glove",
-    "skateboard",
-    "surfboard",
-    "tennis racket",
-    "bottle",
-    "wine glass",
-    "cup",
-    "fork",
-    "knife",
-    "spoon",
-    "bowl",
-    "banana",
-    "apple",
-    "sandwich",
-    "orange",
-    "broccoli",
-    "carrot",
-    "hot dog",
-    "pizza",
-    "donut",
-    "cake",
-    "chair",
-    "couch",
-    "potted plant",
-    "bed",
-    "dining table",
-    "toilet",
-    "tv",
-    "laptop",
-    "mouse",
-    "remote",
-    "keyboard",
-    "cell phone",
-    "microwave",
-    "oven",
-    "toaster",
-    "sink",
-    "refrigerator",
-    "book",
-    "clock",
-    "vase",
-    "scissors",
-    "teddy bear",
-    "hair drier",
-    "toothbrush",
-}
-
-
+@dataclass(eq=False)
 class Detection:
-    """Represents a single object detection."""
+    """One object YOLO found in one frame."""
 
-    def __init__(
-        self,
-        bbox: list[float],
-        class_label: str,
-        confidence: float,
-        class_id: int = -1,
-        mask: np.ndarray | None = None,
-    ):
-        """
-        Initialize a detection.
-
-        Args:
-            bbox: Bounding box [x1, y1, x2, y2]
-            class_label: Class name (e.g. "person", "cell phone", "pen")
-            confidence: Confidence score [0, 1]
-            class_id: Class ID
-            mask: Optional segmentation mask (H×W binary array)
-        """
-        self.bbox = bbox
-        self.class_label = class_label
-        self.confidence = confidence
-        self.class_id = class_id
-        self.mask = mask
-
-    def __repr__(self):
-        mask_str = f", mask={self.mask.shape}" if self.mask is not None else ""
-        return (
-            f"Detection({self.class_label}, conf={self.confidence:.2f}, bbox={self.bbox}{mask_str})"
-        )
+    bbox: list[float]  # [x1, y1, x2, y2] in pixels
+    class_label: str
+    confidence: float  # 0 to 1
+    class_id: int = -1
+    mask: np.ndarray | None = None  # its exact outline, with --segmentation
 
 
 def needs_yolo_world(target_classes: set[str] | None) -> bool:
-    """Return True if any requested class is outside the COCO-80 set."""
-    if target_classes is None:
-        return False
-    return not target_classes.issubset(COCO_CLASSES)
+    """True if any requested class is not one of COCO's 80."""
+    return target_classes is not None and not target_classes <= COCO_CLASSES
 
 
-# Descriptive prompts that help YOLO-World detect objects more accurately.
-# Single words like "pen" are ambiguous; adding context drastically reduces
-# false positives.
+def is_official(model_name: str) -> bool:
+    """True for the models Ultralytics publishes, such as yolo11n.pt: they all know COCO's 80."""
+    return bool(re.fullmatch(r"yolov?\d+[a-z]?u?(-seg)?\.pt", Path(model_name).name.lower()))
+
+
+def keep_surest(detections: list[Detection], most_overlap: float = 0.5) -> list[Detection]:
+    """Of boxes that overlap by more than this, keep only the surest, whatever its class."""
+    kept: list[Detection] = []
+    for found in sorted(detections, key=lambda d: -d.confidence):
+        if all(overlap(found.bbox, other.bbox) <= most_overlap for other in kept):
+            kept.append(found)
+    return kept
+
+
+# YOLO-World reads its class names as text, and a single word like "pen" is
+# ambiguous. A longer description gives far fewer false alarms.
 WORLD_CLASS_PROMPTS = {
     # Tools
     "screwdriver": "screwdriver tool with handle",
@@ -176,7 +95,6 @@ WORLD_CLASS_PROMPTS = {
     "hat": "hat on head",
     "glove": "glove on hand",
     "shoe": "shoe on foot",
-    "wallet": "wallet",
     "key": "metal key",
     "badge": "name badge or ID badge",
     "lanyard": "lanyard around neck",
@@ -187,17 +105,11 @@ WORLD_CLASS_PROMPTS = {
 
 
 class ObjectDetector:
-    """YOLOv8 / YOLO-World object detector for real-time multi-object tracking.
+    """YOLO. The model is loaded by ``load()``, or else on the first frame."""
 
-    When *target_classes* contains names that are **not** in the COCO-80 set
-    (e.g. "pen", "screwdriver"), the detector automatically switches to a
-    YOLO-World open-vocabulary model so those objects can be recognised.
-    """
-
-    # Default YOLO-World model used for open-vocabulary detection
     DEFAULT_WORLD_MODEL = "yolov8x-worldv2.pt"
 
-    # YOLO-World needs a higher confidence threshold to avoid false positives
+    # YOLO-World is often sure of boxes that are wrong, so ask for more confidence.
     DEFAULT_WORLD_CONFIDENCE = 0.35
 
     def __init__(
@@ -206,244 +118,154 @@ class ObjectDetector:
         conf_threshold: float = 0.20,
         img_size: int = 640,
         use_segmentation: bool = False,
-        target_classes: set | None = None,
+        target_classes: set[str] | None = None,
         use_half: bool = True,
         device: str = "auto",
+        min_box_size: int = 20,
+        nms_iou: float = 0.5,
+        strict_classes: bool = True,
     ):
         """
-        Initialize the object detector.
-
         Args:
-            model_name: YOLO model variant.
-                        YOLO11 (needs ultralytics>=8.3): 'yolo11n.pt' ...
-                                  'yolo11x.pt' — best accuracy-per-FLOP.
-                        YOLOv8:   'yolov8n.pt', 'yolov8s.pt', 'yolov8m.pt',
-                                  'yolov8l.pt', 'yolov8x.pt'
-                        World:    'yolov8s-worldv2.pt', 'yolov8m-worldv2.pt',
-                                  'yolov8l-worldv2.pt'
-            conf_threshold: Confidence threshold for filtering detections
-            img_size: Input image size (single int, YOLO resizes internally)
-            use_segmentation: If True, use a -seg model for instance segmentation
-                              (not available with YOLO-World)
-            target_classes: Set of class names to detect. None = detect ALL
-                            COCO classes.  If any name is not in COCO the
-                            detector will auto-switch to YOLO-World.
-            use_half: Use FP16 half precision on GPU for faster inference
-            device: 'auto' (CUDA when available), 'cuda', 'cuda:N', or 'cpu'
+            model_name: Weights file, e.g. yolo11n.pt (fastest) to yolo11x.pt
+                (most accurate), or one you trained. The official ones are
+                downloaded on first use.
+            conf_threshold: Drop boxes YOLO is less sure of than this. Raised to
+                0.35 for YOLO-World.
+            img_size: The picture is shrunk to this size for YOLO. Bigger finds
+                smaller vehicles, and is slower.
+            use_segmentation: Also find the exact shape of each object (not with
+                YOLO-World).
+            target_classes: Classes to look for; None means all the model knows.
+                With an official model, any name outside COCO switches to YOLO-World.
+            use_half: Half precision on a GPU: about as accurate, and faster.
+            device: "auto" (a GPU if there is one), "cpu", "cuda" or "cuda:1".
+            min_box_size: Drop boxes narrower or lower than this; they are mostly
+                noise. In pixels of a 1280x720 picture, and in proportion for
+                other sizes.
+            nms_iou: Of two boxes of one class that overlap more than this, keep
+                only the surer one.
+            strict_classes: What to do if a model you trained doesn't know one of
+                the ``target_classes``: raise an error, or (False) look for
+                everything it does know.
         """
-        self.conf_threshold = conf_threshold
+        self.target_classes = target_classes
         self.img_size = img_size
-        self.use_segmentation = use_segmentation
-        self.target_classes = target_classes  # None means detect everything
-        self.is_world_model = False
-        self._world_label_map = {}  # maps descriptive prompt -> user label
-
-        # ── Auto-switch to YOLO-World when custom classes are requested ──
-        if needs_yolo_world(target_classes):
-            non_coco = target_classes - COCO_CLASSES
-            logger.info("Custom classes detected outside COCO: %s", non_coco)
-            logger.info("Auto-switching to YOLO-World for open-vocabulary detection")
-            if "world" not in model_name.lower():
-                model_name = self.DEFAULT_WORLD_MODEL
+        self.min_box_size = min_box_size
+        self.nms_iou = nms_iou
+        self.strict_classes = strict_classes
+        self.is_world_model = "world" in Path(model_name).name.lower()
+        if needs_yolo_world(target_classes) and is_official(model_name):
+            unknown = (target_classes or set()) - COCO_CLASSES
+            logger.info("YOLO doesn't know %s, so using YOLO-World", ", ".join(sorted(unknown)))
+            model_name = self.DEFAULT_WORLD_MODEL
             self.is_world_model = True
-            self.use_segmentation = False
-            # Raise confidence for World model to reduce false positives
-            if conf_threshold < self.DEFAULT_WORLD_CONFIDENCE:
-                self.conf_threshold = self.DEFAULT_WORLD_CONFIDENCE
-                logger.info(
-                    "Confidence raised to %s for YOLO-World (reduces noise)", self.conf_threshold
-                )
-        elif "world" in model_name.lower():
-            self.is_world_model = True
-            self.use_segmentation = False
-            if conf_threshold < self.DEFAULT_WORLD_CONFIDENCE:
-                self.conf_threshold = self.DEFAULT_WORLD_CONFIDENCE
 
-        # ── Handle segmentation model suffix ──
+        self.conf_threshold = conf_threshold
+        if self.is_world_model and conf_threshold < self.DEFAULT_WORLD_CONFIDENCE:
+            self.conf_threshold = self.DEFAULT_WORLD_CONFIDENCE
+            logger.info("Confidence raised to %s for YOLO-World", self.conf_threshold)
+
+        if use_segmentation and self.is_world_model:
+            logger.warning("YOLO-World can't find exact shapes, so --segmentation does nothing")
+        self.use_segmentation = use_segmentation and not self.is_world_model
         if self.use_segmentation and not model_name.endswith("-seg.pt"):
             model_name = model_name.replace(".pt", "-seg.pt")
 
-        # The model itself loads lazily on the first detect() (or class_names
-        # access): construction stays instant, so callers like the web
-        # dashboard can build the engine and serve a "warming" state while
-        # the ultralytics import + weight download happen on a worker thread.
         self.model_name = model_name
-        self.model = None
-        self._requested_device = device
-        self._use_half_requested = use_half
-        self.device: str | None = None
-        self.use_half = False
+        self.model: Any = None
+        self.device = device
+        self._use_half = use_half
+        self._options: dict = {}  # passed to every YOLO call
+        self._label_of_prompt: dict[str, str] = {}  # YOLO-World description -> short name
 
-    def _ensure_model(self) -> None:
-        """Load the YOLO model on first use (idempotent)."""
+    def load(self) -> None:
+        """Load YOLO now rather than on the first frame. It may have to download the weights."""
         if self.model is not None:
             return
-
-        # ── Load model (ultralytics imported lazily to keep module import light) ──
-        from ultralytics import YOLO
+        try:
+            import torch
+            from ultralytics import YOLO
+            from ultralytics.cfg import DEFAULT_CFG_DICT
+        except ImportError as missing:
+            raise RuntimeError(
+                'real video needs YOLO, which is not installed: pip install -e ".[yolo]"'
+            ) from missing
 
         model = YOLO(self.model_name)
-
-        # ── Set custom vocabulary for YOLO-World ──
         if self.is_world_model and self.target_classes:
-            # Use descriptive prompts for better accuracy
-            class_list = []
-            for cls in sorted(self.target_classes):
-                prompt = WORLD_CLASS_PROMPTS.get(cls, cls)
-                class_list.append(prompt)
-                if prompt != cls:
-                    self._world_label_map[prompt] = cls
-            logger.info("Setting YOLO-World vocabulary: %s", class_list)
-            model.set_classes(class_list)
+            prompts = {WORLD_CLASS_PROMPTS.get(c, c): c for c in sorted(self.target_classes)}
+            self._label_of_prompt = prompts
+            model.set_classes(list(prompts))
 
-        # Determine device (GPU if available, unless pinned via config/flag)
-        import torch
+        elif self.target_classes:
+            known = {name.lower() for name in model.names.values()}
+            unknown = self.target_classes - known
+            if unknown and self.strict_classes:
+                raise ValueError(
+                    f"{self.model_name} doesn't know {', '.join(sorted(unknown))}. "
+                    f"It knows {', '.join(sorted(model.names.values()))}"
+                )
+            if known != COCO_CLASSES and not self.strict_classes:
+                self.target_classes = None  # trained for something else: look for all of it
 
-        if self._requested_device in (None, "", "auto"):
+        if self.device in (None, "", "auto"):
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self.device = self._requested_device
-        model.to(self.device)
-        if self.device == "cpu" and any(s in self.model_name for s in ("l.pt", "x.pt")):
-            logger.warning(
-                "Large model %s on CPU will be slow — consider "
-                "yolo11n.pt with --detect-every for live use",
-                self.model_name,
+        if self.device.startswith("cuda") and not torch.cuda.is_available():
+            raise RuntimeError(
+                "PyTorch can't use an NVIDIA GPU here. See https://pytorch.org/get-started/locally/"
             )
+        model.to(self.device)
+        if self.device == "cpu" and re.search(r"\d[lx]u?(-seg)?\.pt$", self.model_name):
+            logger.warning("%s will be slow without a GPU; try yolo11n.pt", self.model_name)
 
-        # Half precision for GPU speed boost
-        self.use_half = self._use_half_requested and self.device == "cuda"
-
-        # Warmup the model
-        dummy = np.zeros((480, 640, 3), dtype=np.uint8)
-        model(
-            dummy, imgsz=self.img_size, conf=self.conf_threshold, verbose=False, half=self.use_half
-        )
+        self._options = {
+            "imgsz": self.img_size,
+            "conf": self.conf_threshold,
+            "iou": self.nms_iou,
+            "retina_masks": self.use_segmentation,  # outlines that line up with the picture
+            "verbose": False,
+        }
+        if self.target_classes is not None and not self.is_world_model:
+            self._options["classes"] = [
+                i for i, name in model.names.items() if name.lower() in self.target_classes
+            ]
+        if self._use_half and self.device.startswith("cuda"):
+            # Newer ultralytics versions renamed half=True to quantize=16.
+            half = {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+            self._options.update(half)
 
         self.model = model
-
-        logger.info("ObjectDetector initialized on %s (half=%s)", self.device, self.use_half)
-        logger.info("Model: %s, Confidence threshold: %s", self.model_name, self.conf_threshold)
-        if self.is_world_model:
-            logger.info("Mode: YOLO-World open-vocabulary (%d classes)", len(self.class_names))
-        else:
-            logger.info("Mode: Standard YOLO (%d COCO classes)", len(self.class_names))
-        logger.info("Segmentation: %s", "enabled" if self.use_segmentation else "disabled")
-        if self.target_classes:
-            logger.info("Target classes: %s", self.target_classes)
-        else:
-            logger.info("Detecting ALL %d classes", len(self.class_names))
-
-    @property
-    def class_names(self) -> dict:
-        """Model's class-id -> name map (loads the model on first access)."""
-        self._ensure_model()
-        return self.model.names
-
-    def _map_world_label(self, label: str) -> str:
-        """Map a YOLO-World descriptive prompt back to the user's short label."""
-        return self._world_label_map.get(label, label)
-
-    def detect(self, frame: np.ndarray) -> list[Detection]:
-        """
-        Run object detection on a single frame.
-
-        Args:
-            frame: Input frame (BGR format from OpenCV)
-
-        Returns:
-            List of Detection objects for all detected classes
-        """
-        self._ensure_model()  # first call pays the import/weight-load cost
-
-        # Run inference with half precision if available
-        results = self.model(
-            frame, imgsz=self.img_size, conf=self.conf_threshold, verbose=False, half=self.use_half
+        logger.info(
+            "Loaded %s on %s, looking for %s",
+            self.model_name,
+            self.device,
+            ", ".join(sorted(self.target_classes or model.names.values())),
         )
 
+    def detect(self, frame: np.ndarray) -> list[Detection]:
+        """Find everything of interest in one BGR frame."""
+        self.load()
+        result = self.model(frame, **self._options)[0]
+        masks = result.masks.data.cpu().numpy() if result.masks is not None else None
+        height, width = frame.shape[:2]
+        smallest = self.min_box_size * min(width / 1280, height / 720)
+
         detections = []
-
-        # Process results
-        for result in results:
-            boxes = result.boxes
-            masks = result.masks if hasattr(result, "masks") and result.masks is not None else None
-
-            for idx, box in enumerate(boxes):
-                # Extract bounding box coordinates
-                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy()
-
-                # Extract class and confidence
-                conf = float(box.conf[0].cpu().numpy())
-                class_id = int(box.cls[0].cpu().numpy())
-                class_name = result.names[class_id]
-
-                # Map descriptive YOLO-World prompts back to short labels
-                if self.is_world_model:
-                    class_name = self._map_world_label(class_name)
-
-                # Filter by target classes if specified, otherwise keep all
-                if self.target_classes is not None and class_name not in self.target_classes:
-                    continue
-
-                # Skip tiny boxes that are likely noise (< 20px in any dimension)
-                if (x2 - x1) < 20 or (y2 - y1) < 20:
-                    continue
-
-                # Extract mask if available
-                mask = None
-                if masks is not None and self.use_segmentation:
-                    mask = masks.data[idx].cpu().numpy()
-
-                detection = Detection(
-                    bbox=[float(x1), float(y1), float(x2), float(y2)],
-                    class_label=class_name,
-                    confidence=conf,
-                    class_id=class_id,
-                    mask=mask,
+        # Each row: x1, y1, x2, y2, confidence, class.
+        for i, (*bbox, confidence, class_id) in enumerate(result.boxes.data.cpu().numpy().tolist()):
+            x1, y1, x2, y2 = bbox
+            if min(x2 - x1, y2 - y1) < smallest:
+                continue
+            name = result.names[int(class_id)]
+            detections.append(
+                Detection(
+                    bbox,
+                    self._label_of_prompt.get(name, name).lower(),  # some models say "Car"
+                    confidence,
+                    int(class_id),
+                    mask=None if masks is None else masks[i],
                 )
-                detections.append(detection)
-
-        # For YOLO-World: apply additional NMS to remove overlapping boxes
-        if self.is_world_model and len(detections) > 1:
-            detections = self._nms_filter(detections, iou_thresh=0.5)
-
-        return detections
-
-    @staticmethod
-    def _nms_filter(detections: list[Detection], iou_thresh: float = 0.5) -> list[Detection]:
-        """Apply class-agnostic NMS to remove overlapping detections."""
-        if not detections:
-            return detections
-
-        boxes = np.array([d.bbox for d in detections])
-        scores = np.array([d.confidence for d in detections])
-
-        x1 = boxes[:, 0]
-        y1 = boxes[:, 1]
-        x2 = boxes[:, 2]
-        y2 = boxes[:, 3]
-        areas = (x2 - x1) * (y2 - y1)
-
-        order = scores.argsort()[::-1]
-        keep = []
-
-        while order.size > 0:
-            i = order[0]
-            keep.append(i)
-            if order.size == 1:
-                break
-
-            xx1 = np.maximum(x1[i], x1[order[1:]])
-            yy1 = np.maximum(y1[i], y1[order[1:]])
-            xx2 = np.minimum(x2[i], x2[order[1:]])
-            yy2 = np.minimum(y2[i], y2[order[1:]])
-
-            w = np.maximum(0.0, xx2 - xx1)
-            h = np.maximum(0.0, yy2 - yy1)
-            inter = w * h
-            iou = inter / (areas[i] + areas[order[1:]] - inter)
-
-            inds = np.where(iou <= iou_thresh)[0]
-            order = order[inds + 1]
-
-        return [detections[i] for i in keep]
+            )
+        # YOLO-World often finds one object under several names, so keep only the surest box.
+        return keep_surest(detections) if self.is_world_model else detections

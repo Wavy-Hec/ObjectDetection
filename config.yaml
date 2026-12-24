@@ -1,51 +1,40 @@
-# Configuration file for object tracking system
+# FlowCount's settings, with their defaults. Both commands read the config.yaml in
+# the folder you start them from. An option given on the command line, shown here in
+# [brackets], wins over this file. Delete anything you don't want to change.
 
-# Detector Configuration
 detector:
-  model_name: "yolo11n.pt"    # YOLO model: yolo11n/s/m/l/x (needs ultralytics>=8.3),
-                              # yolov8n/s/m/l/x, or *-worldv2 for open-vocab
-  confidence_threshold: 0.20  # Minimum confidence for detections
-  image_size: 640             # Input image size
-  device: "auto"              # Device: "auto", "cuda", or "cpu"
-  use_half: true              # Use FP16 half precision on GPU
-  target_classes: null        # null = detect ALL 80 COCO classes
-  # To detect only specific COCO classes:
-  # target_classes:
-  #   - "person"
-  #   - "cell phone"
-  #   - "car"
-  #   - "tie"
-  #
-  # To detect objects NOT in COCO (automatically uses YOLO-World):
-  # target_classes:
-  #   - "person"
-  #   - "pen"
-  #   - "screwdriver"
-  #   - "tie"
-  #   - "hammer"
-  #   - "wrench"
-  #   - "pliers"
-  #   - "glasses"
+  model_name: yolo11n.pt       # [--model] yolo11n is the fastest; s, m, l and x find more
+  confidence_threshold: 0.20   # [--confidence] ignore boxes YOLO is less sure of than this
+  image_size: 640              # [--imgsz] bigger finds smaller vehicles, and is slower
+  device: auto                 # [--device] auto, cpu, cuda or cuda:1
+  use_half: true               # half precision, for NVIDIA cards only
+  min_box_size: 20             # ignore boxes narrower or lower than this, in pixels of a
+                               # 1280x720 picture (in proportion for other sizes)
+  nms_iou: 0.5                 # of two boxes overlapping more than this, keep the surer one
+  target_classes: null         # [--classes] null: car, truck, bus, motorcycle, bicycle and
+                               # person. Or your own list, like [car, bus]
 
-# Tracker Configuration
 tracker:
-  max_age: 30          # Maximum frames to keep track without detection
-  min_hits: 3          # Minimum hits before track confirmation
-  iou_threshold: 0.3   # IOU threshold for matching detections to tracks
-  class_aware: true    # Only match detections to tracks of the same class
-  track_high_thresh: 0.5  # Detections >= this match first and may spawn tracks (ByteTrack high pool)
-  track_low_thresh: 0.1   # Detections in [low, high) only recover existing tracks (ByteTrack low pool)
-  output_coast: 1         # Emit confirmed tracks missed for up to this many detection frames
+  track_high_thresh: 0.35      # how sure YOLO must be before we start following something
+  track_low_thresh: 0.1        # weaker boxes only keep something we already follow. Those below
+                               # this, or below confidence_threshold, are ignored
+  min_hits: 3                  # [--min-hits] detections before something is counted
+  max_age: 30                  # [--max-age] frames to remember something out of sight
+  iou_threshold: 0.3           # [--iou-threshold] overlap needed between a box and the place
+                               # where we expected it
+  class_aware: true            # a box has to be of the same kind as the vehicle it is matched to
+  lookalikes: [car, truck, bus]  # these count as one kind, because YOLO mixes them up
+  output_coast: 1              # keep showing something for this many missed detections
 
-# Visualization Configuration
 visualization:
-  show_trails: false        # Show track trails/trajectories
+  show_trails: false           # [--trails] draw the path of every vehicle
 
-# Video Processing Configuration
-video:
-  output_path: null         # Output video path (null = no output)
-  display: true             # Display video during processing
-  fps_limit: null           # Cap processing FPS (e.g. play files at real time)
-  webcam_width: 1280        # Requested webcam capture width
-  webcam_height: 720        # Requested webcam capture height
-  webcam_fps: 30            # Requested webcam capture FPS
+video:                         # the dashboard only uses the three webcam settings
+  output_path: null            # [--output] save the annotated video here
+  display: true                # [--no-display] show a window
+  fps_limit: null              # play no faster than this
+  clip_seconds_before: 2.0     # how much an event clip shows before the event
+  clip_seconds_after: 3.0      # and after it
+  webcam_width: 1280
+  webcam_height: 720
+  webcam_fps: 30

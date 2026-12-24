@@ -1,11 +1,8 @@
-#!/usr/bin/env python3
-"""Compatibility shim: `python main.py ...` == the `flowcount` console script.
+"""The same as the ``flowcount`` command, for running from a clone without installing it."""
 
-The real CLI lives in flowcount/cli.py; install with `pip install -e .` and
-run `flowcount --input 0 --live` from anywhere.
-"""
+import sys
 
 from flowcount.cli import main
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

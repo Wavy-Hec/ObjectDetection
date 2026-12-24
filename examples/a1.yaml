@@ -1,0 +1,10 @@
+# For this clip of the A1 highway near Gevelsberg, Germany, filmed by Frank Vincentz:
+# https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv
+frame: [1440, 1080]
+lines:
+  - name: oncoming
+    points: [[385, 640], [1010, 640]]
+    expect: in
+  - name: leaving
+    points: [[1436, 524], [1112, 600]]
+    expect: in

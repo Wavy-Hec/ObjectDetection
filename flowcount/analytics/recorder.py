@@ -1,92 +1,112 @@
-"""Event-triggered clip recorder.
+"""Saves a short video clip around each event.
 
-Keeps a ring buffer of recent frames (pre-roll). When an event fires, it opens
-a clip, flushes the pre-roll, then keeps recording for a post-roll window,
-extending the window if more events arrive.
+The last few seconds are always kept in memory, so a clip starts shortly before
+the event that triggered it. Events close together share one clip.
 """
 
 from __future__ import annotations
 
 import logging
+import re
+import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Container
 from pathlib import Path
 
 import cv2
 import numpy as np
 
+from ..video_writer import VideoWriter
 from .base import Event
 
 logger = logging.getLogger(__name__)
 
-
-def _default_writer(path: str, fps: float, size) -> cv2.VideoWriter:
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    return cv2.VideoWriter(path, fourcc, fps, size)
+# What counts as an alert, for recording only what needs a look.
+ALERTS = frozenset({"wrong_way", "dwell"})
 
 
 class EventClipRecorder:
+    # Clips are shrunk to this width. It keeps the seconds held in memory small:
+    # about 170 MB at 30 fps, where a 4K camera would need 1.5 GB.
+    MAX_WIDTH = 1280
+
+    # On a busy road one event follows another. Start a new clip after this long.
+    MAX_CLIP_S = 60.0
+
     def __init__(
         self,
-        out_dir: str,
+        out_dir: str | Path,
         fps: float = 30.0,
-        pre_seconds: float = 2.0,
-        post_seconds: float = 3.0,
-        writer_factory: Callable | None = None,
+        before_s: float = 2.0,
+        after_s: float = 3.0,
+        only: Container[str] | None = None,
     ):
+        """
+        Args:
+            fps: Frame rate of the saved clips.
+            before_s: Seconds to include before the event.
+            after_s: Seconds to include after it.
+            only: Kinds of event worth a clip, e.g. ``ALERTS``. None means all.
+        """
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        self.fps = fps if fps and fps > 0 else 30.0
-        self.pre_frames = max(1, int(pre_seconds * self.fps))
-        self.post_frames = max(1, int(post_seconds * self.fps))
-        self.writer_factory = writer_factory or _default_writer
+        self.fps = fps
+        self.before_s = before_s
+        self.after_s = after_s
+        self.only = only
+        self.clips: list[Path] = []
+        self._recent: deque[tuple[float, np.ndarray]] = deque()
+        self._writer: VideoWriter | None = None
+        self._event_at = 0.0
 
-        self.buffer: deque = deque(maxlen=self.pre_frames)
-        self.writer = None
-        self.post_remaining = 0
-        self.size = None
-        self.current_path: str | None = None
-        self.clips: list[str] = []
-
-    def process(self, frame: np.ndarray, events: list[Event], frame_index: int) -> None:
-        """Feed one frame (+ any events from this frame) to the recorder."""
-        self.size = (frame.shape[1], frame.shape[0])
-
-        if self.writer is None:
-            if events:
-                # Open a clip: flush the pre-roll history, then the trigger frame.
-                self._open(frame_index)
-                for buffered in self.buffer:
-                    self.writer.write(buffered)
-                self.buffer.clear()
-                self.writer.write(frame.copy())
-                self.post_remaining = self.post_frames
-            else:
-                self.buffer.append(frame.copy())
+    def process(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
+        """Feed every frame here, with the events that happened in it."""
+        height, width = frame.shape[:2]
+        if width > self.MAX_WIDTH:
+            # Even sizes: video codecs want them.
+            size = (self.MAX_WIDTH, round(height * self.MAX_WIDTH / width / 2) * 2)
+            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
         else:
-            self.writer.write(frame.copy())
-            if events:
-                self.post_remaining = self.post_frames  # extend on new activity
-            else:
-                self.post_remaining -= 1
-                if self.post_remaining <= 0:
-                    self._close_current()
+            frame = frame.copy()
 
-    def _open(self, frame_index: int) -> None:
-        path = str(self.out_dir / f"event_{frame_index:06d}.mp4")
-        self.writer = self.writer_factory(path, self.fps, self.size)
-        self.current_path = path
-        logger.info("Event clip started: %s", path)
+        trigger = next((e for e in events if self.only is None or e.kind in self.only), None)
+        if trigger is not None:
+            self._event_at = timestamp
+            if self._writer is not None and self._writer.seconds > self.MAX_CLIP_S:
+                self._finish_clip()
+            if self._writer is None:
+                self._writer = self._start_clip(trigger, frame)
+                for then, earlier in self._recent:
+                    self._writer.write(earlier, then)
+                self._recent.clear()
 
-    def _close_current(self) -> None:
-        if self.writer is not None:
-            self.writer.release()
-            if self.current_path:
-                self.clips.append(self.current_path)
-                logger.info("Event clip saved: %s", self.current_path)
-        self.writer = None
-        self.current_path = None
-        self.post_remaining = 0
+        if self._writer is not None:
+            self._writer.write(frame, timestamp)
+            if not 0 <= timestamp - self._event_at < self.after_s:
+                self._finish_clip()
+        else:
+            self._recent.append((timestamp, frame))
+            # Below 0: the computer's clock was set back.
+            while not 0 <= timestamp - self._recent[0][0] <= self.before_s:
+                self._recent.popleft()
+
+    def _start_clip(self, event: Event, frame: np.ndarray) -> VideoWriter:
+        """Name it after the moment and the event, so no run overwrites another's clips."""
+        what = f"{event.kind}_{event.class_label}_{event.track_id}"
+        name = f"{time.strftime('%Y%m%d_%H%M%S')}_{re.sub(r'[^A-Za-z0-9]+', '_', what)}"
+        path = self.out_dir / f"{name}.mp4"
+        copies = 2
+        while path.exists():
+            path = self.out_dir / f"{name}_{copies}.mp4"
+            copies += 1
+        return VideoWriter(path, self.fps, (frame.shape[1], frame.shape[0]))
+
+    def _finish_clip(self) -> None:
+        if self._writer is not None:
+            self._writer.close()
+            self.clips.append(self._writer.path)
+            logger.info("Saved %s", self._writer.path)
+        self._writer = None
 
     def close(self) -> None:
-        self._close_current()
+        self._finish_clip()

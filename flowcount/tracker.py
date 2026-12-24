@@ -1,55 +1,92 @@
-"""
-Multi-object tracker: SORT core with ByteTrack-style two-stage association.
+"""Follows every vehicle from frame to frame and gives it a number.
 
-Motion is modelled per track by a Kalman filter (constant-velocity, SORT
-state); data association is IOU + Hungarian matching, run in two stages a la
-ByteTrack: high-confidence detections match first and may spawn new tracks,
-then low-confidence detections recover tracks that stage 1 left unmatched.
-Tracks confirm after ``min_hits`` and stay confirmed (latch), so brief
-occlusions or skipped detection frames do not flicker IDs. Supports
-class-aware matching for all COCO object categories, plus a
-``predict_only()`` coast mode for detect-every-N-frames pipelines.
+A vehicle being followed is called a track. For every track this predicts where
+its box should be in the next frame, then pairs the predictions with YOLO's new
+boxes so that they overlap as much as possible in total. That is the idea of
+SORT (Bewley et al., 2016). As in ByteTrack (Zhang et al., 2022) it happens in
+two rounds: first the boxes YOLO is sure of, then the unsure ones, which are
+often vehicles half hidden behind something. Only a sure box starts a new track.
+
+Four rules keep one vehicle from getting two numbers:
+
+* YOLO may call a vehicle a car in one frame and a truck in the next. Classes in
+  ``lookalikes`` count as one kind when matching. The label shown is the one
+  YOLO has been surest of in total.
+* When YOLO draws two boxes on one vehicle, one as a car and one as a truck,
+  only the surer box is used.
+* YOLO boxes the person on a bicycle or motorcycle separately. The two become one
+  box around both, with the name of the bike. If it overlooks one of them for a
+  moment, the other still belongs to the same track.
+* A vehicle seen only once has no known speed yet, so its box is grown for the
+  second match. Otherwise the new box of a fast car doesn't overlap the old one, and the
+  car gets a second number.
 
 Example:
-    from flowcount.detector import ObjectDetector
-    from flowcount.tracker import Tracker
-
-    detector = ObjectDetector()
-    tracker = Tracker(max_age=30, min_hits=3, iou_threshold=0.3)
-
+    detector, tracker = ObjectDetector(), Tracker()
     for frame in video:
-        detections = detector.detect(frame)
-        tracks = tracker.update(detections)
-
-        for track in tracks:
-            print(f"ID {track.id}: {track.class_label}")
+        for track in tracker.update(detector.detect(frame)):
+            print(track.id, track.class_label, track.bbox)
 """
 
-from dataclasses import dataclass
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
-from filterpy.kalman import KalmanFilter
 from scipy.optimize import linear_sum_assignment
+
+from .boxes import grow, overlap, overlaps, share_inside
+from .detector import Detection
+from .motion import BoxMotion
+
+# COCO classes YOLO mixes up from one frame to the next.
+LOOKALIKES = ("car", "truck", "bus")
+
+# Two lookalike boxes that overlap more than this are one vehicle boxed twice.
+DOUBLE_BOX_IOU = 0.7
+
+# What people ride. YOLO mixes these two up as well.
+BIKES = ("bicycle", "motorcycle")
+
+# How far below the bike's box a rider's feet may be, as a fraction of its height.
+# Anybody with their feet lower than that is standing in front of it.
+FEET_BELOW_BIKE = 0.1
+
+# A bike is parked if nobody was on it this many detections ago, and it was in the same
+# place, to within a tenth of its size. People near it are only walking past.
+PARKED_AFTER = 30
+
+# When YOLO sees only the rider or only the bike, that box is much smaller than the one
+# around both. It belongs to them if this much of it lies inside.
+RIDER_INSIDE = 0.7
+
+# How far to grow a box on every side while its track has no speed yet: this fraction
+# of its size, for every frame since YOLO last looked.
+NEWBORN_GROW = 0.3
+
+# Detected centers kept per track: for drawing trails, and for a line to see where a
+# vehicle came from.
+HISTORY_LENGTH = 60
 
 
 @dataclass
 class Track:
-    """Represents a tracked object with persistent ID."""
+    """One vehicle in one frame, as the rest of FlowCount sees it."""
 
-    id: int  # Unique track identifier
-    bbox: list[float]  # Bounding box [x1, y1, x2, y2]
-    class_label: str  # Object class (any COCO class)
-    confidence: float  # Detection confidence [0, 1]
-    age: int  # Total frames since creation
-    hits: int  # Total successful updates (cumulative, not consecutive)
-    time_since_update: int  # Frames since last detection
-    velocity: tuple[float, float] = (0.0, 0.0)  # Velocity (vx, vy) in pixels/frame
-    history: list[tuple[float, float]] = None  # Track history [(x, y), ...]
-    class_id: int = -1  # COCO class ID
-
-    def __post_init__(self):
-        if self.history is None:
-            self.history = []
+    id: int
+    bbox: list[float]  # [x1, y1, x2, y2]
+    class_label: str
+    confidence: float  # of the latest detection
+    age: int  # frames since it was first detected
+    hits: int  # detections so far, not necessarily in a row
+    time_since_update: int  # frames since the last detection; above 0 the box is a prediction
+    velocity: tuple[float, float] = (0.0, 0.0)  # pixels per frame
+    history: list[tuple[float, float]] = field(
+        default_factory=list
+    )  # detected centers, oldest first
+    class_id: int = -1
 
     def __repr__(self):
         return (
@@ -58,207 +95,114 @@ class Track:
         )
 
     def get_speed(self) -> float:
-        """Calculate speed magnitude from velocity."""
-        return np.sqrt(self.velocity[0] ** 2 + self.velocity[1] ** 2)
+        """Speed in pixels per frame."""
+        return float(np.hypot(*self.velocity))
 
     def get_center(self) -> tuple[float, float]:
-        """Get center point of bounding box."""
         x1, y1, x2, y2 = self.bbox
         return ((x1 + x2) / 2, (y1 + y2) / 2)
 
 
-class KalmanBoxTracker:
-    """
-    Kalman filter for tracking bounding boxes.
+class _Rider(Detection):
+    """A bike and the person on it, as one."""
 
-    State vector: [x, y, s, r, vx, vy, vs]
-    - x, y: center coordinates
-    - s: scale (area)
-    - r: aspect ratio (width/height)
-    - vx, vy, vs: velocities
-    """
+    def __init__(self, bike: Detection, person: Detection):
+        (x1, y1, x2, y2), (left, top, right, bottom) = bike.bbox, person.bbox
+        around_both = [min(x1, left), min(y1, top), max(x2, right), max(y2, bottom)]
+        surer = max(bike.confidence, person.confidence)
+        super().__init__(around_both, bike.class_label, surer, bike.class_id)
 
-    count = 0  # Global track ID counter
+    @staticmethod
+    def fits(person: Detection, bike: Detection) -> bool:
+        """Is this person on this bike, going by where the two boxes are?"""
+        (x1, y1, x2, y2), (left, top, right, bottom) = bike.bbox, person.bbox
+        feet_are_on_it = y1 <= bottom <= y2 + FEET_BELOW_BIKE * (y2 - y1)
+        return x1 <= (left + right) / 2 <= x2 and top <= y1 and feet_are_on_it
 
-    def __init__(
-        self,
-        bbox: list[float],
-        class_label: str = "unknown",
-        confidence: float = 0.0,
-        class_id: int = -1,
-    ):
-        """
-        Initialize Kalman filter with bounding box.
 
-        Args:
-            bbox: Initial bounding box [x1, y1, x2, y2]
-            class_label: Object class name
-            confidence: Detection confidence
-            class_id: COCO class ID
-        """
-        # Initialize 7D state Kalman filter (x, y, s, r, vx, vy, vs)
-        self.kf = KalmanFilter(dim_x=7, dim_z=4)
+class _Followed:
+    """One object the tracker is following."""
 
-        # State transition matrix (constant velocity model)
-        self.kf.F = np.array(
-            [
-                [1, 0, 0, 0, 1, 0, 0],  # x' = x + vx
-                [0, 1, 0, 0, 0, 1, 0],  # y' = y + vy
-                [0, 0, 1, 0, 0, 0, 1],  # s' = s + vs
-                [0, 0, 0, 1, 0, 0, 0],  # r' = r (constant)
-                [0, 0, 0, 0, 1, 0, 0],  # vx' = vx
-                [0, 0, 0, 0, 0, 1, 0],  # vy' = vy
-                [0, 0, 0, 0, 0, 0, 1],  # vs' = vs
-            ]
-        )
-
-        # Measurement matrix (observe x, y, s, r)
-        self.kf.H = np.array(
-            [
-                [1, 0, 0, 0, 0, 0, 0],
-                [0, 1, 0, 0, 0, 0, 0],
-                [0, 0, 1, 0, 0, 0, 0],
-                [0, 0, 0, 1, 0, 0, 0],
-            ]
-        )
-
-        # Measurement noise (higher for scale/ratio)
-        self.kf.R[2:, 2:] *= 10.0
-
-        # Process noise (uncertainty in velocity)
-        self.kf.P[4:, 4:] *= 1000.0  # High uncertainty in velocities initially
-        self.kf.P *= 10.0
-
-        # Covariance (low for velocity terms)
-        self.kf.Q[-1, -1] *= 0.01
-        self.kf.Q[4:, 4:] *= 0.01
-
-        # Initialize state from bbox
-        self.kf.x[:4] = self._bbox_to_z(bbox)
-
-        self.time_since_update = 0
-        self.id = KalmanBoxTracker.count
-        KalmanBoxTracker.count += 1
-        self.hits = 1  # the spawning detection counts: min_hits == detections needed
+    def __init__(self, track_id: int, det: Detection):
+        self.id = track_id
+        self.motion = BoxMotion(det.bbox)
+        self.hits = 1  # the first detection counts: min_hits == detections needed
         self.age = 0
-        self.confirmed = False  # latches True once the track reaches min_hits
+        self.time_since_update = 0  # frames since the last detection
+        self.misses = 0  # how often YOLO has looked since then
+        self.confidence = det.confidence
+        self.votes: defaultdict[tuple[str, int], float] = defaultdict(float)
+        self.history: list[tuple[float, float]] = []
+        self._note(det)
 
-        # Store class info persistently
-        self.class_label = class_label
-        self.confidence = confidence
-        self.class_id = class_id
+    def _note(self, det: Detection) -> None:
+        if isinstance(det, _Rider):  # what looked like a person until now is on a bike
+            for name in [name for name in self.votes if name[0] == "person"]:
+                del self.votes[name]
+        self.votes[det.class_label, det.class_id] += det.confidence
+        x1, y1, x2, y2 = det.bbox
+        self.history = [*self.history, ((x1 + x2) / 2, (y1 + y2) / 2)][-HISTORY_LENGTH:]
 
-        # Persistent history across frames
-        cx = (bbox[0] + bbox[2]) / 2
-        cy = (bbox[1] + bbox[3]) / 2
-        self.history_points: list[tuple[float, float]] = [(cx, cy)]
-
-    def _bbox_to_z(self, bbox: list[float]) -> np.ndarray:
-        """
-        Convert bounding box [x1, y1, x2, y2] to measurement [x, y, s, r].
-
-        Args:
-            bbox: [x1, y1, x2, y2]
-
-        Returns:
-            Measurement vector [x, y, s, r] where:
-            - x, y: center coordinates
-            - s: scale (area)
-            - r: aspect ratio (width/height)
-        """
-        w = bbox[2] - bbox[0]
-        h = bbox[3] - bbox[1]
-        x = bbox[0] + w / 2.0
-        y = bbox[1] + h / 2.0
-        s = w * h  # scale (area)
-        r = w / float(h) if h > 0 else 1.0  # aspect ratio
-        return np.array([x, y, s, r]).reshape((4, 1))
-
-    def _z_to_bbox(self, z: np.ndarray) -> list[float]:
-        """
-        Convert measurement [x, y, s, r] to bounding box [x1, y1, x2, y2].
-
-        Args:
-            z: Measurement vector [x, y, s, r]
-
-        Returns:
-            Bounding box [x1, y1, x2, y2]
-        """
-        x, y, s, r = float(z.flat[0]), float(z.flat[1]), float(z.flat[2]), float(z.flat[3])
-        w = np.sqrt(s * r)
-        h = s / w if w > 0 else 0
-        return [
-            float(x - w / 2.0),  # x1
-            float(y - h / 2.0),  # y1
-            float(x + w / 2.0),  # x2
-            float(y + h / 2.0),  # y2
-        ]
-
-    def predict(self) -> np.ndarray:
-        """
-        Predict next state using Kalman filter.
-
-        Returns:
-            Predicted bounding box [x1, y1, x2, y2]
-        """
-        # Prevent negative scale
-        if self.kf.x[6] + self.kf.x[2] <= 0:
-            self.kf.x[6] = 0
-
-        self.kf.predict()
+    def predict(self) -> None:
+        self.motion.predict()
         self.age += 1
         self.time_since_update += 1
 
-        return self._z_to_bbox(self.kf.x[:4])
-
-    def update(
-        self,
-        bbox: list[float],
-        class_label: str = None,
-        confidence: float = None,
-        class_id: int = None,
-    ):
-        """
-        Update Kalman filter with new detection.
-
-        Args:
-            bbox: Detected bounding box [x1, y1, x2, y2]
-            class_label: Updated class label
-            confidence: Updated confidence
-            class_id: Updated class ID
-        """
-        self.time_since_update = 0
+    def update(self, det: Detection) -> None:
+        self.motion.correct(det.bbox)
         self.hits += 1
-        self.kf.update(self._bbox_to_z(bbox))
+        self.time_since_update = 0
+        self.misses = 0
+        self.confidence = det.confidence
+        self._note(det)
 
-        # Update class info if provided
-        if class_label is not None:
-            self.class_label = class_label
-        if confidence is not None:
-            self.confidence = confidence
-        if class_id is not None:
-            self.class_id = class_id
+    def is_part_of(self, det: Detection) -> bool:
+        """Is one of the two a bike with its rider, and the other only one of them?"""
+        names = {self.label[0], det.class_label}
+        if names == {"person"} or not names <= {"person", *BIKES}:
+            return False
+        mine, theirs = self.motion.bbox, det.bbox
+        return max(share_inside(mine, theirs), share_inside(theirs, mine)) >= RIDER_INSIDE
 
-        # Append center to persistent history
-        cx = (bbox[0] + bbox[2]) / 2
-        cy = (bbox[1] + bbox[3]) / 2
-        self.history_points.append((cx, cy))
-        # Keep last 60 points
-        if len(self.history_points) > 60:
-            self.history_points = self.history_points[-60:]
+    def update_from_part(self, det: Detection) -> None:
+        """If YOLO saw only the rider, take both to be where they were expected."""
+        if det.class_label == "person":
+            self.motion.rate[2:] = 0  # they keep their size, as in miss()
+            det = Detection(self.motion.bbox, self.label[0], det.confidence, self.label[1])
+        self.update(det)
 
-    def get_state(self) -> list[float]:
+    def miss(self) -> None:
+        """YOLO did not see it: it is probably behind something.
+
+        On the way there it looked narrower and narrower. It isn't really
+        shrinking, so from here on expect it to keep its size.
         """
-        Get current bounding box estimate.
+        self.misses += 1
+        self.motion.rate[2:] = 0
 
-        Returns:
-            Current bounding box [x1, y1, x2, y2]
-        """
-        return self._z_to_bbox(self.kf.x[:4])
+    @property
+    def label(self) -> tuple[str, int]:
+        """(class name, class id) YOLO has been most sure of over this track's life."""
+        return max(self.votes, key=self.votes.__getitem__)
+
+    def as_track(self) -> Track:
+        class_label, class_id = self.label
+        return Track(
+            id=self.id,
+            bbox=self.motion.bbox,
+            class_label=class_label,
+            confidence=self.confidence,
+            age=self.age,
+            hits=self.hits,
+            time_since_update=self.time_since_update,
+            velocity=self.motion.velocity,
+            history=list(self.history),
+            class_id=class_id,
+        )
 
 
 class Tracker:
-    """SORT tracker for multi-object tracking with class-aware association."""
+    """Follows every detected object from frame to frame."""
 
     def __init__(
         self,
@@ -266,27 +210,25 @@ class Tracker:
         min_hits: int = 3,
         iou_threshold: float = 0.3,
         class_aware: bool = True,
-        track_high_thresh: float = 0.5,
+        track_high_thresh: float = 0.35,
         track_low_thresh: float = 0.1,
         output_coast: int = 1,
+        lookalikes: Sequence[str] = LOOKALIKES,
     ):
         """
-        Initialize the tracker (SORT + ByteTrack-style two-stage association).
-
         Args:
-            max_age: Maximum frames to keep track without detection
-            min_hits: Minimum hits before a track is confirmed
-            iou_threshold: Minimum IOU for detection-track matching
-            class_aware: If True, only match detections to tracks of the same class
-            track_high_thresh: Detections >= this start the first association stage
-                and may spawn new tracks (ByteTrack "high" pool).
-            track_low_thresh: Detections in [low, high) are used only to recover
-                already-tracked objects in the second stage (ByteTrack "low" pool).
-            output_coast: Confirmed tracks missed for up to this many consecutive
-                frames are still emitted at their predicted position, so a
-                single dropped detection doesn't blink the track off screen.
-                Measured in raw frames; Pipeline scales it automatically when
-                detect_every > 1 so one missed *detection frame* is absorbed.
+            max_age: Forget a vehicle after this many frames without a detection.
+            min_hits: Detections needed before a new track is trusted and shown.
+            iou_threshold: Minimum overlap for a box to belong to a track.
+            class_aware: Never match a box to a track of another kind, so a
+                person can't take over a car's id.
+            track_high_thresh: Confidence a box needs to start a new track.
+            track_low_thresh: Boxes between this and ``track_high_thresh`` can
+                only keep an existing track going, never start one.
+            output_coast: Keep showing a trusted track at its predicted position
+                for this many missed detections, so that it doesn't blink when
+                YOLO overlooks it once.
+            lookalikes: Classes that count as one kind of object.
         """
         self.max_age = max_age
         self.min_hits = min_hits
@@ -295,175 +237,132 @@ class Tracker:
         self.track_high_thresh = track_high_thresh
         self.track_low_thresh = track_low_thresh
         self.output_coast = output_coast
-        self.trackers = []  # List of KalmanBoxTracker objects
-        self.frame_count = 0
+        self.lookalikes = frozenset(lookalikes)
+        self.followed: list[_Followed] = []
+        self._next_id = 1
+        self._skipped = 0  # frames since the last update()
 
-    def update(self, detections: list) -> list[Track]:
-        """Update with detections using two-stage (ByteTrack-style) association.
+    def update(self, detections: list[Detection]) -> list[Track]:
+        """Move on one frame, with YOLO's boxes for it. Returns the tracks to show."""
+        self._predict()
+        frames, self._skipped = self._skipped + 1, 0
 
-        Stage 1 matches high-confidence detections against all predicted tracks;
-        stage 2 recovers any still-unmatched tracks using low-confidence
-        detections (which would otherwise be discarded). New tracks are spawned
-        only from unmatched high-confidence detections.
-        """
-        self.frame_count += 1
-        self._predict_and_prune()
-
-        detections = detections or []
-        high = [d for d in detections if d.confidence >= self.track_high_thresh]
-        low = [
+        detections = self._one_box_each(detections)
+        sure = [d for d in detections if d.confidence >= self.track_high_thresh]
+        unsure = [
             d for d in detections if self.track_low_thresh <= d.confidence < self.track_high_thresh
         ]
 
-        track_indices = list(range(len(self.trackers)))
+        # Round 1: the sure boxes and every track. Round 2: the unsure boxes
+        # and the tracks that are still without one.
+        new, waiting = self._match(sure, self.followed, frames)
+        _, hidden = self._match(unsure, waiting, frames)
+        for det in new:
+            rider = next((t for t in hidden if t.time_since_update and t.is_part_of(det)), None)
+            if rider:
+                rider.update_from_part(det)
+            else:
+                self.followed.append(_Followed(self._next_id, det))
+                self._next_id += 1
+        for track in hidden:
+            if track.time_since_update:
+                track.miss()
 
-        # Stage 1: high-confidence detections vs all predicted tracks.
-        matches1, unmatched_high, unmatched_trks = self._match(high, track_indices)
-        for di, ti in matches1:
-            self._update_tracker(ti, high[di])
+        # Forget what nobody has seen for too long.
+        self.followed = [t for t in self.followed if t.time_since_update <= self.max_age]
+        return self._in_view()
 
-        # Stage 2: recover remaining tracks with low-confidence detections.
-        matches2, _unmatched_low, unmatched_trks = self._match(low, unmatched_trks)
-        for di, ti in matches2:
-            self._update_tracker(ti, low[di])
+    def predict_only(self) -> list[Track]:
+        """Move on one frame that YOLO doesn't look at. Returns the tracks to show."""
+        self._predict()
+        self._skipped += 1
+        return self._in_view()
 
-        # New tracks come only from unmatched HIGH-confidence detections.
-        for di in unmatched_high:
-            det = high[di]
-            self.trackers.append(
-                KalmanBoxTracker(
-                    det.bbox,
-                    class_label=det.class_label,
-                    confidence=det.confidence,
-                    class_id=getattr(det, "class_id", -1),
-                )
-            )
+    def _predict(self) -> None:
+        for obj in self.followed:
+            obj.predict()
 
-        # Emit tracks updated this frame, plus confirmed tracks coasting
-        # within the output_coast window (prevents single-miss flicker).
-        return self._collect_outputs(max_coast=self.output_coast)
+    def _in_view(self) -> list[Track]:
+        """The tracks that are trusted and not hidden for too long."""
+        return [
+            t.as_track()
+            for t in self.followed
+            if t.hits >= self.min_hits and t.misses <= self.output_coast
+        ]
 
-    def predict_only(self, max_coast: int = 1) -> list[Track]:
-        """Advance all tracks by Kalman prediction with no detections.
+    def _kind(self, label: str) -> str:
+        """What a class counts as when matching: things YOLO mixes up share one kind."""
+        if label in self.lookalikes:
+            return "lookalike"
+        # From far away it often sees only the person on a bike.
+        return "person or bike" if label == "person" or label in BIKES else label
 
-        Used by detect-every-N-frames: confirmed tracks coast on their predicted
-        positions (up to ``max_coast`` frames) between detection frames.
-        """
-        self.frame_count += 1
-        self._predict_and_prune()
-        return self._collect_outputs(max_coast=max_coast)
+    def _one_box_each(self, detections: list[Detection]) -> list[Detection]:
+        """Where YOLO drew several boxes on one vehicle, make it one."""
+        people = [d for d in detections if d.class_label == "person"]
+        bikes = [d for d in detections if d.class_label in BIKES and not self._is_parked(d)]
+        single: list[Detection] = []
+        for det in detections:
+            if det in bikes:
+                rider = next((person for person in people if _Rider.fits(person, det)), None)
+                single.append(_Rider(det, rider) if rider else det)
+            elif not (det.class_label == "person" and any(_Rider.fits(det, b) for b in bikes)):
+                single.append(det)
 
-    def _predict_and_prune(self) -> None:
-        """Predict every tracker and drop any whose state became NaN."""
-        for trk in self.trackers:
-            trk.predict()
-        self.trackers = [t for t in self.trackers if not np.any(np.isnan(t.get_state()))]
+        # Of two boxes for the same vehicle, say one as a car and one as a truck, keep the surer.
+        kept: list[Detection] = []
+        for det in sorted(single, key=lambda d: -d.confidence):
+            alike = next((g for g in (self.lookalikes, BIKES) if det.class_label in g), ())
+            if not any(
+                other.class_label in alike and overlap(det.bbox, other.bbox) > DOUBLE_BOX_IOU
+                for other in kept
+            ):
+                kept.append(det)
+        return kept
 
-    def _update_tracker(self, ti: int, det) -> None:
-        self.trackers[ti].update(
-            det.bbox,
-            class_label=det.class_label,
-            confidence=det.confidence,
-            class_id=getattr(det, "class_id", -1),
+    def _is_parked(self, bike: Detection) -> bool:
+        """Has it been standing here for a while with nobody on it?"""
+        x1, y1, x2, y2 = bike.bbox
+        # With somebody on it, the middle of the box was higher.
+        middle, near = np.array([x1 + x2, y1 + y2]) / 2, 0.1 * min(x2 - x1, y2 - y1)
+        return any(
+            obj.label[0] in BIKES
+            and len(obj.history) >= PARKED_AFTER
+            and all(np.hypot(*(middle - obj.history[i])) < near for i in (-PARKED_AFTER, -1))
+            for obj in self.followed
         )
 
-    def _match(self, detections: list, track_indices: list[int]):
-        """IOU + Hungarian matching of detections to a subset of tracks.
+    def _match(
+        self, detections: list[Detection], tracks: list[_Followed], frames: int
+    ) -> tuple[list[Detection], list[_Followed]]:
+        """Give the tracks their new boxes, so that they overlap most in total.
 
-        Args:
-            detections: Detection objects to match.
-            track_indices: Global indices into ``self.trackers`` to match against.
-
-        Returns:
-            (matches, unmatched_detection_idxs, unmatched_global_track_idxs) where
-            matches is a list of ``(detection_idx, global_track_idx)`` tuples.
+        ``frames`` is how many went by since YOLO last looked. Returns the
+        detections and the tracks that are left over.
         """
-        if not detections or not track_indices:
-            return [], list(range(len(detections))), list(track_indices)
+        if not detections or not tracks:
+            return list(detections), list(tracks)
 
-        iou = np.zeros((len(detections), len(track_indices)))
-        for d, det in enumerate(detections):
-            for j, ti in enumerate(track_indices):
-                trk = self.trackers[ti]
-                if self.class_aware and det.class_label != trk.class_label:
-                    continue  # leave IOU at 0 -> never matched across classes
-                iou[d, j] = self._iou(det.bbox, trk.get_state())
+        boxes = np.array([d.bbox for d in detections], dtype=float)
+        states = np.array([t.motion.bbox for t in tracks])
+        scores = overlaps(boxes, states)
 
-        row_ind, col_ind = linear_sum_assignment(-iou)
-        matches = []
-        matched_d, matched_j = set(), set()
-        for r, c in zip(row_ind, col_ind, strict=True):
-            if iou[r, c] < self.iou_threshold:
-                continue
-            matches.append((int(r), track_indices[c]))
-            matched_d.add(int(r))
-            matched_j.add(c)
+        newborn = np.array([t.hits == 1 for t in tracks])
+        if newborn.any():
+            by = NEWBORN_GROW * frames
+            scores[:, newborn] = overlaps(grow(boxes, by), grow(states[newborn], by))
+        if self.class_aware:
+            wanted = np.array([self._kind(d.class_label) for d in detections])
+            have = np.array([self._kind(t.label[0]) for t in tracks])
+            scores[wanted[:, None] != have[None, :]] = 0.0  # never matched across kinds
 
-        unmatched_d = [d for d in range(len(detections)) if d not in matched_d]
-        unmatched_t = [track_indices[j] for j in range(len(track_indices)) if j not in matched_j]
-        return matches, unmatched_d, unmatched_t
-
-    def _collect_outputs(self, max_coast: int) -> list[Track]:
-        """Cull dead tracks; return confirmed tracks seen within ``max_coast`` frames."""
-        ret = []
-        for i in reversed(range(len(self.trackers))):
-            trk = self.trackers[i]
-            if trk.time_since_update > self.max_age:
-                self.trackers.pop(i)
-                continue
-            if not trk.confirmed and trk.hits >= self.min_hits:
-                trk.confirmed = True  # latch: earned via min_hits, never revoked
-            # The startup grace window emits tentative tracks WITHOUT latching,
-            # so an early spurious detection still has to earn confirmation.
-            emit = trk.confirmed or self.frame_count <= self.min_hits
-            if emit and trk.time_since_update <= max_coast:
-                ret.append(self._to_track(trk))
-        return ret
-
-    def _to_track(self, trk: "KalmanBoxTracker") -> Track:
-        """Build the public Track dataclass from a Kalman tracker."""
-        return Track(
-            id=trk.id,
-            bbox=trk.get_state(),
-            class_label=trk.class_label,
-            confidence=trk.confidence,
-            age=trk.age,
-            hits=trk.hits,
-            time_since_update=trk.time_since_update,
-            # Scalar-index the (7,1) Kalman state: float() on a size-1 ndarray
-            # is a TypeError on NumPy >= 2.x.
-            velocity=(float(trk.kf.x[4, 0]), float(trk.kf.x[5, 0])),
-            history=list(trk.history_points),
-            class_id=trk.class_id,
+        used, found = set(), set()
+        for d, t in zip(*linear_sum_assignment(-scores), strict=True):
+            if scores[d, t] >= self.iou_threshold:
+                tracks[t].update(detections[d])
+                used.add(d)
+                found.add(t)
+        return (
+            [det for d, det in enumerate(detections) if d not in used],
+            [track for t, track in enumerate(tracks) if t not in found],
         )
-
-    @staticmethod
-    def _iou(bbox1: list[float], bbox2: list[float]) -> float:
-        """
-        Compute Intersection over Union between two bounding boxes.
-
-        Args:
-            bbox1: Bounding box [x1, y1, x2, y2]
-            bbox2: Bounding box [x1, y1, x2, y2]
-
-        Returns:
-            IOU value in range [0, 1]
-        """
-        # Intersection rectangle
-        x1 = max(bbox1[0], bbox2[0])
-        y1 = max(bbox1[1], bbox2[1])
-        x2 = min(bbox1[2], bbox2[2])
-        y2 = min(bbox1[3], bbox2[3])
-
-        # Intersection area
-        intersection = max(0, x2 - x1) * max(0, y2 - y1)
-
-        # Union area
-        area1 = (bbox1[2] - bbox1[0]) * (bbox1[3] - bbox1[1])
-        area2 = (bbox2[2] - bbox2[0]) * (bbox2[3] - bbox2[1])
-        union = area1 + area2 - intersection
-
-        if union <= 0:
-            return 0.0
-
-        return intersection / union

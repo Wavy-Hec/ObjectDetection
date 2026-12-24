@@ -1,11 +1,10 @@
-# Conda users: this creates an env and installs FlowCount (editable) with all
-# extras via pip, so pyproject.toml stays the single source of truth for deps.
-# Plain pip users can skip conda entirely: pip install -e ".[yolo,web,demo,dev]"
+# For conda users: conda env create -f environment.yml
+# The packages themselves are listed in pyproject.toml.
 name: flowcount
 channels:
   - conda-forge
 dependencies:
-  - python=3.11
+  - python=3.12
   - pip
   - pip:
-      - -e .[yolo,web,demo,dev]
+      - -e .[yolo,web,dev]
