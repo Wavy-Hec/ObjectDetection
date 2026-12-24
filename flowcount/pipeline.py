@@ -29,7 +29,6 @@ class ProcessResult:
     frame_index: int  # counted from 1
     tracks: list[Track]  # the vehicles in view
     detections: list[Detection]  # YOLO's boxes; empty if it didn't run
-    detection_ran: bool  # False for the frames that detect_every skips
     events: list[Event] = field(default_factory=list)
     fps: float = 0.0  # frames processed per second, the average of the last 30
 
@@ -100,9 +99,7 @@ class Pipeline:
 
         picture = self._draw(frame.copy(), tracks, detections) if annotate else frame
         self.analytics_manager.record(picture, events, timestamp)
-        return ProcessResult(
-            picture, self.frame_index, tracks, detections, detection_ran, events, self._fps()
-        )
+        return ProcessResult(picture, self.frame_index, tracks, detections, events, self._fps())
 
     def _fps(self) -> float:
         """The average over the last 30 frames. Call it once per frame."""

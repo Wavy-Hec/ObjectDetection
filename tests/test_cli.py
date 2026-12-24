@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from helpers import disk_is_full
 
 import flowcount as package
 from flowcount import cli, options
@@ -65,10 +66,6 @@ def table(text):
 def use_source(monkeypatch, source):
     """Open this source for any --input."""
     monkeypatch.setattr(options, "create_video_source", lambda *_, **__: source)
-
-
-def disk_is_full(*_):
-    raise OSError("No space left on device")
 
 
 # Counting
@@ -172,7 +169,7 @@ def test_alerts_apply_to_every_zone(flags, seconds):
     assert [(z.dwell, z.stalled, z.intrusion) for z in layout.zones] == [seconds, seconds]
 
 
-def test_lines_and_zones_remember_as_long_as_the_tracker():
+def test_zones_remember_as_long_as_the_tracker():
     zone = {"points": [[0, 0], [9, 0], [9, 9]]}
     layout = Layout.from_dict({"frame": [320, 240], "zones": [zone]})
     config = AppConfig.from_dict({"tracker": {"max_age": 99}})
@@ -330,6 +327,8 @@ def test_full_disk_at_the_strip(road_video, monkeypatch, capsys):
         ("--input road.mp4 --heatmap heat", "cannot write a picture to heat"),
         ("--input road.mp4 --strip strip.gif", "cannot write a picture to strip.gif"),
         ("--input road.mp4 --export-db notes.txt", "file is not a database"),
+        ("--input road.mp4 --export-db a.db --export-csv ./a.db", "have the same name"),
+        ("--input road.mp4 --heatmap a.jpg --learn-layout a.yaml", "have the same name"),
         ("--input road.mp4 --zone 0,0,9,0,9,9 --strip s.jpg", "--strip needs a counting line"),
         ("--input road.mp4 --record-alerts clips", "--record-alerts needs something to alert on"),
         ("--input road.mp4 --alert-webhook https://a.example", "--alert-webhook needs something"),
@@ -543,7 +542,7 @@ def test_live(road_video, seen_by_yolo, monkeypatch, flag, yolo_runs):
 
     use_source(monkeypatch, camera)
     monkeypatch.setattr(options, "LatestFrameGrabber", lambda c: wrapped.append(c) or c)
-    monkeypatch.setattr(cli, "pick_detect_every", lambda *_: 3)
+    monkeypatch.setattr(cli, "measure_detect_every", lambda *_: 3)
     monkeypatch.setattr(cli.time, "sleep", press_ctrl_c)
     assert flowcount(f"--input 0 --live {flag}") == 0
     assert (wrapped, len(seen_by_yolo)) == ([camera], yolo_runs)

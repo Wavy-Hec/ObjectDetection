@@ -55,10 +55,10 @@ class AnalyticsManager:
             self.recorder.process(frame, events, timestamp)
 
     def replace(self, analyzers: Sequence[Analyzer]) -> list[Event]:
-        """Use these analyzers from now on, and close the visits in zones that are gone."""
+        """Use these analyzers from now on, and end what was going on in the others."""
         gone = [analyzer for analyzer in self.analyzers if analyzer not in analyzers]
         self.analyzers = list(analyzers)
-        events = [event for analyzer in gone for event in analyzer.finish()]
+        events = [event for analyzer in gone for event in analyzer.remove()]
         self._log(events)
         for exporter in self.exporters:
             exporter.write_events(events)

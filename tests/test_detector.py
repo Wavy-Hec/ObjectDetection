@@ -84,7 +84,7 @@ def yolo(monkeypatch):
 
 def test_detection(yolo):
     (found,) = ObjectDetector().detect(FRAME)
-    assert (found.class_label, found.class_id, found.bbox) == ("car", 2, [10, 10, 90, 70])
+    assert (found.class_label, found.bbox) == ("car", [10, 10, 90, 70])
     assert found.confidence == pytest.approx(0.8)
 
 
@@ -187,7 +187,7 @@ def test_yolo_world(yolo):
     assert yolo.name == ObjectDetector.DEFAULT_WORLD_MODEL
     assert yolo.prompts == ["forklift", "pen for writing"]
     assert found.class_label == "pen"
-    assert yolo.calls[0]["conf"] == ObjectDetector.DEFAULT_WORLD_CONFIDENCE
+    assert yolo.calls[0]["conf"] == ObjectDetector.LOWEST_WORLD_CONFIDENCE
 
 
 @pytest.mark.parametrize(
@@ -280,6 +280,15 @@ def test_segmentation_with_an_exported_model(name, used):
 def test_missing_model(yolo, name):
     with pytest.raises(ValueError, match=f"^no such model: {name}$"):
         ObjectDetector(name).load()
+
+
+def test_interrupted_download(yolo, monkeypatch):
+    def damaged(name):
+        raise TypeError("not a loadable checkpoint")
+
+    monkeypatch.setattr("ultralytics.YOLO", damaged)
+    with pytest.raises(ValueError, match="yolo11n.pt is damaged"):
+        ObjectDetector().load()
 
 
 def test_damaged_export(yolo):

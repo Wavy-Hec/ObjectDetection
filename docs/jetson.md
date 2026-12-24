@@ -68,7 +68,7 @@ before `flowcount-jetson` and use `--input 0`.
 ## Speed
 
 Ultralytics [measured](https://docs.ultralytics.com/guides/nvidia-jetson/#detailed-comparison-tables)
-YOLO26n on an Orin Nano Super, at a image size of 640. This is the time for the model alone.
+YOLO26n on an Orin Nano Super, at an image size of 640. This is the time for the model alone.
 Reading the video, tracking and drawing come on top. They have no such table for YOLO11n.
 
 | | JetPack 6 | JetPack 7.2 |

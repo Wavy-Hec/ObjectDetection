@@ -21,9 +21,9 @@ The first clip comes with FlowCount. The other two are linked in the README, and
 lines are in [examples](../examples). To make the strips yourself:
 
 ```bash
-flowcount --input sample --strip runs/i580.jpg
-flowcount --input a1.ogv --layout examples/a1.yaml --strip runs/a1.jpg
-flowcount --input a42.ogv --layout examples/a42.yaml --strip runs/a42.jpg
+flowcount --input sample --strip runs/i580_strip.jpg
+flowcount --input a1.ogv --layout examples/a1.yaml --strip runs/a1_strip.jpg
+flowcount --input a42.ogv --layout examples/a42.yaml --strip runs/a42_strip.jpg
 ```
 
 What went wrong with YOLO11s on the A1:
@@ -37,8 +37,11 @@ What went wrong with YOLO11s on the A1:
 
 In the [UA-DETRAC](https://arxiv.org/abs/1511.04136) dataset, every vehicle was labeled by hand.
 `scripts/evaluate.py` draws three lines across the road in 11 of its recordings and compares every
-crossing with the labels. Seven of the recordings were used while the counting was written. The
-other four (`MVI_20062`, `MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it.
+crossing with the labels. FlowCount has found a crossing if it counts something in the same
+direction, at most 25 frames earlier or later and at most 50 pixels away from the labeled vehicle.
+
+Seven of the recordings were used while the counting was written. The other four (`MVI_20062`,
+`MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it.
 
 ```bash
 python scripts/evaluate.py ua_detrac_training_set
@@ -46,12 +49,12 @@ python scripts/evaluate.py ua_detrac_training_set
 
 | YOLO11n | Crossings | Missed | Extra |
 |---|---|---|---|
-| on every frame | 2,589 | 205 | 21 |
-| on every 3rd frame | 2,589 | 269 | 69 |
+| on every frame | 2,589 | 186 | 25 |
+| on every 3rd frame | 2,589 | 220 | 47 |
 
-Nine out of ten mistakes are vehicles that were missed, so a better model helps most. In the two
-recordings with the most mistakes (`MVI_41063` and `MVI_63563`), YOLO11s missed 65 vehicles and
-YOLO11n 112.
+Most mistakes are vehicles that were missed, and that is mostly up to YOLO: four out of five of them
+were detected in fewer than half of the frames around the line. So a better model helps most. In two
+of the hardest recordings (`MVI_41063` and `MVI_63563`), YOLO11s missed 68 vehicles and YOLO11n 109.
 
 ### What each rule is worth
 
@@ -59,24 +62,49 @@ This is the same measurement with one rule switched off at a time (`--without`):
 
 | Without | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
 |---|---|---|---|---|
-| (all rules on) | 205 | 21 | 269 | 69 |
-| `lookalikes`: car, truck and bus are one kind | 181 | 102 | 252 | 113 |
-| `double-boxes`: of two boxes on one vehicle, one is dropped | 185 | 87 | 248 | 104 |
-| `margin`: a vehicle has to be clearly past the line, and to move away before it counts again | 189 | 57 | 260 | 121 |
-| `second-round`: boxes with a low confidence continue a vehicle | 242 | 16 | 313 | 66 |
-| `origin`: the line goes back to where a vehicle was first detected | 228 | 16 | 380 | 29 |
-| `grow`: a new vehicle's box is made larger for the second match | 207 | 21 | 367 | 70 |
+| (all rules on) | 186 | 25 | 220 | 47 |
+| `lookalikes`: car, truck and bus are one kind | 185 | 129 | 218 | 106 |
+| `double-boxes`: of two boxes on one vehicle, one is dropped | 186 | 111 | 215 | 98 |
+| `margin`: a vehicle has to be clearly past the line, and to move away before it counts again | 179 | 63 | 216 | 100 |
+| `second-round`: boxes with a low confidence continue a vehicle | 225 | 20 | 259 | 39 |
+| `origin`: the line goes back to where a vehicle was first detected | 208 | 18 | 361 | 37 |
+| `grow`: a new vehicle's box is made larger for the second match | 188 | 25 | 316 | 46 |
 
-The first three keep vehicles from being counted twice, and cost a few that are missed. The last
-two matter most when YOLO doesn't run on every frame. The rules for bicycles and motorcycles can't
-be measured here, because the dataset has none.
+The first three keep vehicles from being counted twice, and cost almost nothing. The last two matter
+most when YOLO doesn't run on every frame. The rules for bicycles and motorcycles can't be measured
+here, because the dataset has none.
+
+### How much the exact numbers matter
+
+The same measurement again, with one number changed (`--set LINE_MARGIN=0.2`). These are missed and
+extra vehicles together, with YOLO on every frame and on every 3rd frame. As it is, there are 211
+and 267.
+
+| Number | Smaller | Larger |
+|---|---|---|
+| `LINE_MARGIN`, 0.1 | 0.05: 210 and 267 | 0.2: 227 and 279 |
+| `DOUBLE_BOX_IOU`, 0.7 | 0.6: 211 and 267 | 0.8: 211 and 267 |
+| `NEWBORN_GROW`, 0.3 | 0.15: 211 and 269 | 0.6: 210 and 260 |
+| `DETECTION_ERROR`, 0.03 | 0.015: 215 and 281 | 0.06: 208 and 270 |
+| `SPEED_CHANGE`, 0.02 | 0.01: 209 and 270 | 0.04: 215 and 281 |
+| `UNKNOWN_SPEED`, 0.5 | 0.25: 210 and 267 | 1: 211 and 267 |
+| `iou_threshold`, 0.3 | 0.15: 200 and 253 | 0.6: 240 and 364 |
+| `track_high_thresh`, 0.35 | 0.25: 195 and 255 | 0.5: 242 and 309 |
+
+So it doesn't depend on the exact numbers that are built in. The last two matter more, and are
+settings in [config.yaml](../config.yaml). A lower `track_high_thresh` finds more vehicles and
+counts more of them twice: with 0.25, 160 are missed and 35 are extra.
 
 ### Proposed lines
 
-On the same 11 recordings, 945 of the 980 vehicles that drive through the picture cross a line that
-`--learn-layout` proposes. Only 664 of them cross the middle of the picture, which is where
-FlowCount counts if you don't give it a line. At the proposed lines, it counted 923 of 957
-crossings, and 15 too many.
+This compares the lines that `--learn-layout` proposes with one across the middle of the picture,
+which is where FlowCount counts if you don't give it a line (`--lines proposed` and
+`--lines middle`, on every frame):
+
+| | Vehicles that cross | Missed | Extra |
+|---|---|---|---|
+| Proposed lines | 958 | 36 | 21 |
+| Middle of the picture | 664 | 46 | 25 |
 
 ### Alerts
 
@@ -86,6 +114,7 @@ with the video:
 | Recording | Length | Alerts | Right |
 |---|---|---|---|
 | I-580, the longer recording the sample clip is from | 13 minutes | 1, the pickup on the shoulder | 1 |
+| I-580, on another day | 14 minutes | none | |
 | A42 | 15 seconds | 1, the queue on the shoulder | 1 |
 | Five clips from [CDnet 2014](https://www.cv-foundation.org/openaccess/content_cvpr_workshops_2014/W12/html/Wang_CDnet_2014_An_2014_CVPR_paper.html): `abandonedBox`, `parking`, `streetLight`, `tramstop` and `winterDriveway` | 9 minutes | 7, for cars at a light and parked cars | 7 |
 

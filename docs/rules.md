@@ -17,7 +17,8 @@ treated the same, and so are small and large videos.
   YOLO11 doesn't know, so they use YOLO-World. `none` looks for everything the model knows.
 - If you ask an official YOLO model for something it doesn't know, YOLO-World is used
   instead. A model is official if its file is called like one, for example `yolo11n.pt`, or like
-  an export of one, for example `yolo11n.onnx` or `yolo11n_openvino_model`.
+  an export of one, for example `yolo11n.onnx` or `yolo11n_openvino_model`. A model with "world" in
+  its name is taken for YOLO-World.
 - If a name is almost the same as one the model knows, such as "cars", you get an error instead
   (`SIMILAR_NAME`).
 - YOLO-World reads names as text. Some short names are sent as a longer description, such as
@@ -31,7 +32,7 @@ treated the same, and so are small and large videos.
 
 | Name | Value | What it does |
 |---|---|---|
-| `DEFAULT_WORLD_CONFIDENCE` | 0.35 | The lowest confidence used with YOLO-World |
+| `LOWEST_WORLD_CONFIDENCE` | 0.35 | The lowest confidence used with YOLO-World |
 | `WORLD_IOU` | 0.5 | With YOLO-World, boxes that overlap by more than this are one object, also if they have different names |
 | `SIMILAR_NAME` | 0.85 | If a name is at least this similar to one the model knows, it is taken for a typo. 1 is the same name |
 
@@ -79,6 +80,7 @@ These are for `--learn-layout`.
   begins where the vehicle was first detected.
 - There are two lines at most, and their directions are more than 90 degrees apart. A line is
   named up, right, down or left, whichever is nearest to the way the vehicles drive.
+- Each vehicle counts for one line only, however often it crosses it.
 - The file and its picture must not exist yet, so that no drawn layout is lost.
 
 | Name | Value | What it does |
@@ -105,7 +107,7 @@ These are for `--learn-layout`.
 | `EXIT_MARGIN` | 0.1 | How far outside a zone counts as left |
 | `SAME_VEHICLE` | 0.8 | Two boxes detected at the same time are one vehicle only if this much of one is inside the other. For trucks and buses `SAME_PLACE` is enough |
 | `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it had stood |
-| `CLOCK_WAS_SET_S` | 3600 | If more seconds than this pass between two frames, the computer's clock was changed. That gap isn't added to a stay |
+| `CLOCK_WAS_SET_S` | 3600 | If more seconds than this pass between two frames, the computer's clock was changed. That gap isn't added to any stay, and a step back isn't either |
 
 ## Alerts
 
@@ -117,9 +119,12 @@ These are for `--learn-layout`.
 - Each stay, and each person, is reported once. A stalled vehicle is reported once for its
   place, even if its number changes.
 - A `stalled` alert ends when nothing has stood in that place for 10 seconds
-  (`LONGEST_HIDDEN_S`). A `congestion` alert ends when fewer than three vehicles have stood
-  still for as long. Until then, no other vehicle in the zone is reported as stalled.
+  (`LONGEST_HIDDEN_S`), or when the same vehicle is reported in another place. A `congestion`
+  alert ends when fewer than three vehicles have stood still for as long. Until then, no other
+  vehicle in the zone is reported as stalled.
+- If you switch an alert off in the dashboard, or move or remove its zone, it ends at once.
 - If the video ends while an alert is on, there is no `_clear` event.
+- An alert that `--alert-webhook` can't send in three tries is dropped, and the log says so.
 - If the zone has several alerts at once, the picture and the dashboard show the most urgent
   one: `intrusion`, then `stalled`, `congestion` and `dwell`.
 - The log and the list in the dashboard don't show `dwell_clear` and `intrusion_clear`, because
@@ -159,14 +164,14 @@ These are for `--learn-layout`.
 
 These are for `--stabilize`.
 
-- The first frame of a run is the picture that counts. Every later one is moved to where it would
-  have been, and what is then missing at the edge is black.
+- The first frame of a run is the reference, unless it is black or shows too little (`MIN_PARTS`).
+  Every later frame is moved to match it, and what is then missing at the edge is black.
 - A frame in which the camera's movement can't be told is moved like the one before.
-- Every frame in which the old picture isn't found counts one up, every other one counts one down. At
-  300 (`LASTING`), a new picture is remembered as soon as the old one is found once more, because
-  the light has changed. At 600 the old one is given up, and the log says so.
-- Of the points in one part of the picture, only those count that are at least 1% as clear as the
-  clearest one there, and no two are closer than 5 pixels.
+- A counter goes up by one for every frame in which the reference isn't found, and down by one for
+  every other frame. At 300 (`LASTING`), the next frame in which it is found becomes the new
+  reference, because the light has changed. At 600 the reference is given up, and the log says so.
+- Of the points in one part of the picture, only those are used that are at least 1% as clear as the
+  clearest one there. No two are closer than 5 pixels.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -176,7 +181,7 @@ These are for `--stabilize`.
 | `POINTS_PER_PART` | 8 | Points picked in each part, at most |
 | `SQUARE` | 31 | Width of the square by which a point is recognized |
 | `POINT_ERROR` | 1 | How far a point may be from where the others say it should be |
-| `MIN_PARTS` | 10 | The points that agree have to be in this many of the 40 parts |
+| `MIN_PARTS` | 10 | The points that agree have to be in this many of the 40 parts. A reference needs at least this many points |
 | `LASTING` | 300 | Frames for which the camera has to stay somewhere else until the log says that it has moved |
 | `KNOCKED` | 0.03 | How far the middle of the picture has to move for that, as a share of its width |
 
@@ -237,8 +242,9 @@ These are for `--stabilize`.
   because its counts are incomplete.
 - If the computer's clock is set back, crossings are added to the latest column of the chart until
   the clock has caught up.
-- When you stop the dashboard, it waits up to 2 seconds for open pages, and up to 5 seconds for the
-  frame it is working on.
+- In the editor, the arrow keys move a point by 1% of the picture's width, and together with Shift
+  by one pixel.
+- When you stop the dashboard, it waits up to 2 seconds for open pages.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -248,6 +254,8 @@ These are for `--stabilize`.
 | `NO_SIGNAL_AFTER_S` | 5 | Seconds without a frame until the page says that there is no signal |
 | `SAMPLE_PAUSE_S` | 5 | Seconds until the sample clip starts again |
 | `RETRY_AFTER_S` | 1 | Seconds until the next try after an error |
+| `STOP_TIMEOUT_S` | 5 | Seconds it waits for the frame it is working on when you stop it |
+| `SAVE_TIMEOUT_S` | 15 | Seconds it then waits for files that are being closed and alerts that are being sent |
 | `STATS_EVERY_S` | 0.2 | Seconds between updates of the numbers on the page |
 | `CHECK_FOR_PICTURE_S` | 0.02 | Seconds between checks for a new picture to send |
 | `EVENTS_KEPT` | 30 | Events in the list |

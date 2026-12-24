@@ -107,7 +107,8 @@ is the one for the pickup on the shoulder:
 
 `kind` is `wrong_way`, `dwell`, `stalled`, `intrusion` or `congestion`, and the end of an alert has
 `_clear` after it. For a camera, `timestamp` is in seconds since 1970. If the address needs a
-password or a token, put it into the URL. FlowCount never writes the URL to its log.
+password, write it as `https://name:password@example.com/alerts`. FlowCount writes only the name of
+the server to its log, so passwords and tokens stay out of it.
 
 ## A camera that sways in the wind
 
@@ -117,8 +118,8 @@ flowcount --input rtsp://192.168.1.20/stream --live --stabilize --no-display \
 ```
 
 `--stabilize` keeps the picture still, so that lines and zones stay on the road. That also helps
-after somebody has knocked the camera. The first frame is the one that counts, so draw your lines
-again if the camera was moved while FlowCount wasn't running.
+after somebody has knocked the camera. Every frame is moved to match the first one of this run. So
+draw your lines again if the camera was moved while FlowCount wasn't running.
 
 ## Save video
 

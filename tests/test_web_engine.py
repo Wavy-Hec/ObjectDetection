@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
+from helpers import disk_is_full
 
 from flowcount.analytics import CSVExporter, SQLiteExporter
 from flowcount.detector import Detection
@@ -82,10 +83,6 @@ def wait_for(engine, status, seconds=10.0):
     while engine.stats()["status"] != status:
         assert time.monotonic() < deadline, f"never became {status!r}: {engine.stats()}"
         time.sleep(0.02)
-
-
-def disk_is_full(*_):
-    raise OSError("No space left on device")
 
 
 def broken(*_):
@@ -179,6 +176,8 @@ def test_input_video_is_not_overwritten(dashboard, road_video):
     with pytest.raises(ValueError, match="is the input video itself"):
         dashboard("--export-csv road.mp4")
     assert road_video.read_bytes() == before
+    with pytest.raises(ValueError, match="have the same name"):
+        dashboard("--export-csv a.db --export-db a.db")
 
 
 # Changing the lines and zones
@@ -292,7 +291,7 @@ def test_dwell_alert(camera):
 
 def test_live_measures_the_speed_of_yolo(dashboard, camera, monkeypatch):
     assert dashboard("--live").detect_every == 1  # a video has time
-    monkeypatch.setattr(engine_module, "pick_detect_every", lambda *_: 3)
+    monkeypatch.setattr(engine_module, "measure_detect_every", lambda *_: 3)
     camera.detect_every = None
     tick(camera)
     assert camera.pipeline.detect_every == camera.stats()["detect_every"] == 3
@@ -326,6 +325,26 @@ def test_stopping_closes_camera_and_files(camera, tmp_path):
     assert camera.source.closed_by == "counting"  # the thread that reads it
     with pytest.raises(sqlite3.ProgrammingError, match="closed"):
         camera.analytics.exporters[0].conn.execute("SELECT 1")
+
+
+def test_stopping_while_the_files_are_closed(camera, monkeypatch):
+    """Alerts for a slow server can take longer than stop() waits for a frame."""
+    closed_by = []
+
+    class SlowExporter:
+        def write_tracks(self, ctx):
+            pass
+
+        def close(self):
+            time.sleep(0.3)
+            closed_by.append(threading.current_thread().name)
+
+    monkeypatch.setattr(engine_module, "STOP_TIMEOUT_S", 0.05)
+    camera.open_exporters = lambda: [SlowExporter()]
+    camera.start()
+    wait_for(camera, "ok")
+    camera.stop()
+    assert closed_by == ["counting"]  # once, and stop() has waited for it
 
 
 # Errors
@@ -370,7 +389,10 @@ def test_frames_yolo_fails_on_are_skipped(dashboard, blob_detector, monkeypatch)
     play(engine)
     stats = engine.stats()
     assert (stats["frame"], stats["counts"]["in"], stats["counts"]["out"]) == (47, 1, 1)
-    assert (stats["status"], stats["error"]) == ("error", "out of memory")
+    assert stats["status"] == "error"
+    assert stats["error"] == (
+        "The counts are incomplete, because a frame was skipped: out of memory"
+    )
 
     engine.change_layout(EXIT)
     play(engine)
@@ -382,7 +404,8 @@ def test_disk_full_at_the_end(dashboard):
     engine.tick()
     engine.analytics.exporters[0].close = disk_is_full
     play(engine)
-    assert (engine.status(), engine.stats()["error"]) == ("error", "No space left on device")
+    assert engine.status() == "error"
+    assert engine.stats()["error"] == "Not everything was saved: No space left on device"
 
 
 def test_disk_full_for_a_moment(dashboard, monkeypatch):
@@ -394,14 +417,16 @@ def test_disk_full_for_a_moment(dashboard, monkeypatch):
             engine.tick()
     play(engine)
     assert engine.stats()["counts"]["in"] == 1
-    assert engine.stats()["error"] == "No space left on device"
+    assert engine.stats()["error"].endswith("a frame was skipped: No space left on device")
 
 
 def test_damaged_video(dashboard):
     engine = dashboard()
     engine.source.total_frames = 250  # what its header says, but there are only 50
     play(engine)
-    assert engine.stats()["error"] == "road.mp4 ended after 2 s of 10 s; it may be damaged"
+    assert engine.stats()["error"] == (
+        "The counts are incomplete: road.mp4 ended after 2 s of 10 s; it may be damaged"
+    )
 
 
 def test_pictures_are_shrunk_for_the_page():

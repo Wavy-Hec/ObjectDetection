@@ -37,9 +37,10 @@ def test_optional_parts():
 
 def test_lines_without_a_name():
     points = [[0, 1], [2, 3]]
-    lines = [{"points": points}, {"name": "line1", "points": points}, {"points": points}]
+    names = [{}, {"name": "line1"}, {"name": None}, {"name": "  "}]
+    lines = [{**name, "points": points} for name in names]
     layout = Layout.from_dict({"frame": [640, 360], "lines": lines})
-    assert [line.name for line in layout.lines] == ["line2", "line1", "line3"]
+    assert [line.name for line in layout.lines] == ["line2", "line1", "line3", "line4"]
 
 
 def test_crash_while_saving(tmp_path, monkeypatch):
@@ -85,7 +86,8 @@ def test_scaling(size, line):
         ({"lines": [{"points": [[0, -20], [1280, -20]]}]}, "line1 is outside the 1280x720 frame"),
         ({"lines": [{"points": [[0, 800], [1280, 800]]}]}, "line1 is outside the 1280x720 frame"),
         ({"zones": [{"points": [[1, 2], [3, 4]]}]}, "zone1 needs at least 3 points, got 2"),
-        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": -1}]}, "dwell"),
+        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": 0}]}, "more than 0"),
+        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": 1e9}]}, "less than 1,000,000"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "stalled": True}]}, "zone1: stalled"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "people": 5}]}, "no setting 'people'"),
         ({"lines": "north"}, "lines should be a list"),

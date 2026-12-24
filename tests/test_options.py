@@ -17,7 +17,7 @@ from flowcount.options import (
     build_tracker,
     ended_early,
     layout_file,
-    pick_detect_every,
+    measure_detect_every,
     resolve_classes,
     resolve_config,
 )
@@ -181,7 +181,7 @@ def test_live_measures_the_detector(seconds, every):
             time.sleep(seconds if self.is_loaded else 0.3)  # loading the model isn't timed
             self.is_loaded = True
 
-    assert pick_detect_every(SlowDetector(), np.zeros((4, 4, 3)), fps=30) == every
+    assert measure_detect_every(SlowDetector(), np.zeros((4, 4, 3)), fps=30) == every
 
 
 @pytest.mark.parametrize(

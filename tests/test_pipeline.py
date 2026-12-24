@@ -64,7 +64,6 @@ def test_detect_every():
     detector = OneCar()
     pipeline = Pipeline(detector, Tracker(min_hits=1), detect_every=3)
     results = [pipeline.process_frame(FRAME) for _ in range(6)]
-    assert [r.detection_ran for r in results] == [True, False, False] * 2
     assert detector.calls == 2
     assert all(r.tracks for r in results)
 

@@ -10,8 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..boxes import SAME_PLACE, share_of_smaller
-from .base import Event, FrameContext
-from .visits import LONGEST_HIDDEN_S, Visit
+from .base import Event
+from .visits import LONGEST_HIDDEN_S, Moment, Standstill, Visit
 
 # This many vehicles standing still are a queue. It gets one alert for all of them.
 CONGESTION_VEHICLES = 3
@@ -23,35 +23,31 @@ STANDS_AFTER_S = 3
 @dataclass(eq=False)
 class _Alert:
     event: Event  # the one that reported it
-    place: Sequence[float]  # box of the vehicle it is about
-    last_frame: int  # the last one in which it was still true
-    last_seen: float  # timestamp of that frame
+    visit: Visit
+    standstill: Standstill
+    last: Moment  # the last one in which it was still true
 
     @classmethod
-    def start(cls, kind: str, zone: str, visit: Visit, ctx: FrameContext, **details) -> _Alert:
-        frame, now, stood = ctx.frame_index, ctx.timestamp, visit.standstill.seconds
-        data = {"zone": zone, "dwell_s": round(stood, 2), **details}
-        event = Event(kind, visit.track_id, visit.class_label, frame, now, data)
-        return cls(event, visit.standstill.box, frame, now)
+    def start(cls, kind: str, zone: str, visit: Visit, now: Moment, **details) -> _Alert:
+        data = {"zone": zone, "dwell_s": round(visit.standstill.seconds, 2), **details}
+        track_id, label = visit.track_id, visit.class_label
+        event = Event(kind, track_id, label, now.frame_index, now.timestamp, data)
+        return cls(event, visit, visit.standstill, now)
 
     def is_about(self, visit: Visit) -> bool:
-        return share_of_smaller(visit.standstill.box, self.place) >= SAME_PLACE
+        return share_of_smaller(visit.standstill.box, self.standstill.box) >= SAME_PLACE
 
-    def renew(self, ctx: FrameContext) -> None:
-        """Note that it is still true in this frame."""
-        self.last_frame, self.last_seen = ctx.frame_index, ctx.timestamp
-
-    def is_over(self, ctx: FrameContext) -> bool:
+    def is_over(self, now: Moment) -> bool:
         """False for some seconds more, because something may only hide the vehicle."""
-        return ctx.timestamp - self.last_seen > LONGEST_HIDDEN_S
+        return now.seconds - self.last.seconds > LONGEST_HIDDEN_S
 
     def end(self) -> Event:
         """The ``_clear`` event, with the time when the alert was last true."""
-        began = self.event
-        lasted = began.data["dwell_s"] + self.last_seen - began.timestamp
-        data = {"zone": began.data["zone"], "dwell_s": round(lasted, 2)}
+        began, last = self.event, self.last
+        lasted = round(last.seconds - self.standstill.since, 2)
+        data = {"zone": began.data["zone"], "dwell_s": lasted}
         kind, track_id, label = f"{began.kind}_clear", began.track_id, began.class_label
-        return Event(kind, track_id, label, self.last_frame, self.last_seen, data)
+        return Event(kind, track_id, label, last.frame_index, last.timestamp, data)
 
 
 class StallWatch:
@@ -69,52 +65,61 @@ class StallWatch:
         return "congestion" if self._congestion else None
 
     def update(
-        self, zone: str, seconds: float, visits: Sequence[Visit], ctx: FrameContext
+        self, zone: str, seconds: float, visits: Sequence[Visit], now: Moment
     ) -> list[Event]:
         """Report vehicles that have stood still for this many seconds, and alerts that end."""
         standing = [
             visit
             for visit in visits
             if visit.class_label != "person"
-            and visit.standstill.last_there == ctx.timestamp
+            and visit.standstill.until == now.seconds
             and visit.standstill.seconds >= min(STANDS_AFTER_S, seconds)
         ]
         stalled = [visit for visit in standing if visit.standstill.seconds >= seconds]
-        events = self._check_congestion(zone, standing, stalled, ctx)
-        return events + self._check_stalls(zone, standing, stalled, ctx)
+        events = self._check_congestion(zone, standing, stalled, now)
+        return events + self._check_stalls(zone, standing, stalled, now)
+
+    def end_all(self) -> list[Event]:
+        """End the alerts that are on, because nobody watches for them any more."""
+        alerts = [*self._stalls, self._congestion] if self._congestion else self._stalls
+        self._stalls, self._congestion = [], None
+        return [alert.end() for alert in alerts]
 
     def _check_congestion(
-        self, zone: str, standing: list[Visit], stalled: list[Visit], ctx: FrameContext
+        self, zone: str, standing: list[Visit], stalled: list[Visit], now: Moment
     ) -> list[Event]:
         if len(standing) >= CONGESTION_VEHICLES:
             if self._congestion:
-                self._congestion.renew(ctx)
+                self._congestion.last = now
             elif stalled:
                 first = max(stalled, key=lambda visit: visit.standstill.seconds)
                 self._congestion = _Alert.start(
-                    "congestion", zone, first, ctx, vehicles=len(standing)
+                    "congestion", zone, first, now, vehicles=len(standing)
                 )
                 return [self._congestion.event]
-        elif self._congestion and self._congestion.is_over(ctx):
+        elif self._congestion and self._congestion.is_over(now):
             ended = self._congestion.end()
             self._congestion = None
             return [ended]
         return []
 
     def _check_stalls(
-        self, zone: str, standing: list[Visit], stalled: list[Visit], ctx: FrameContext
+        self, zone: str, standing: list[Visit], stalled: list[Visit], now: Moment
     ) -> list[Event]:
-        events = []
-        for stall in list(self._stalls):
+        for stall in self._stalls:
             if any(stall.is_about(visit) for visit in standing):
-                stall.renew(ctx)
-            elif stall.is_over(ctx):
-                self._stalls.remove(stall)
-                events.append(stall.end())
-        if self._congestion:
-            return events  # no new ones, because the queue has its own alert
-        for visit in stalled:
-            if not any(stall.is_about(visit) for stall in self._stalls):
-                self._stalls.append(_Alert.start("stalled", zone, visit, ctx))
-                events.append(self._stalls[-1].event)
-        return events
+                stall.last = now
+        ended = [stall for stall in self._stalls if stall.is_over(now)]
+        new: list[_Alert] = []
+        if not self._congestion:  # a queue has its own alert
+            for visit in stalled:
+                if not any(stall.is_about(visit) for stall in self._stalls):
+                    new.append(_Alert.start("stalled", zone, visit, now))
+                    # If it was reported at another place before, that alert ends first.
+                    ended += [
+                        stall
+                        for stall in self._stalls
+                        if stall.visit is visit and stall.last != now and stall not in ended
+                    ]
+        self._stalls = [stall for stall in self._stalls if stall not in ended] + new
+        return [stall.end() for stall in ended] + [stall.event for stall in new]

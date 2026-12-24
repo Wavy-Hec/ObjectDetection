@@ -43,12 +43,6 @@ def test_tall_truck_in_the_next_lane(zone):
     assert kinds(watch(zone, [[track(2, [150, 40, 250, 280], "truck")]])) == ["zone_enter"]
 
 
-def test_class_filter():
-    zone, box = Zone(SQUARE, classes={"person"}), [190, 190, 210, 210]
-    events = watch(zone, [[track(1, box, "car"), track(2, box, "person")]])
-    assert [e.class_label for e in events] == ["person"]
-
-
 def test_driving_along_the_edge(zone):
     frames = [[car(102 if i % 2 else 98, 120 + 10 * i)] for i in range(1, 16)]  # it jitters
     assert kinds(watch(zone, frames)) == ["zone_enter"]
@@ -81,13 +75,18 @@ def test_moving_car_vanishes():
     assert events[1].data["dwell_s"] == 3.9  # until it was last seen
 
 
-@pytest.mark.parametrize("jump", [-86400, 86400])
+@pytest.mark.parametrize("jump", [-3600, 30 * 86400])
 def test_computer_clock_is_changed(jump):
-    zone, events = Zone(SQUARE, dwell_alert_s=60), []
+    zone, events = Zone(SQUARE, dwell_alert_s=40, stalled_alert_s=20), []
     for i in range(50):
         events += zone.update(FrameContext([car()], i, 1e9 + i + (jump if i >= 10 else 0)))
-    assert kinds(events) == ["zone_enter"]
-    assert zone.longest_stay == 48  # all but the second in which the clock was changed
+    assert [(e.kind, e.frame_index) for e in events] == [
+        ("zone_enter", 0),
+        ("stalled", 21),  # the second in which the clock was changed is missing
+        ("dwell", 41),
+    ]
+    assert events[1].data["dwell_s"] == 20
+    assert zone.longest_stay == 48
 
 
 def test_zone_needs_three_points():
@@ -129,6 +128,12 @@ WHOLE, ROOF, SLICE = [180, 70, 240, 120], [180, 70, 240, 92], [180, 70, 195, 120
 )
 def test_parked_car_is_half_hidden(zone, in_between):
     frames = [[track(1, WHOLE)]] * 100 + in_between + [[track(2, WHOLE)]] * 100
+    assert kinds(watch(zone, frames)) == ["zone_enter"]
+
+
+def test_box_jumps_before_the_car_is_hidden(zone):
+    jumped = track(1, [230, 80, 290, 130])
+    frames = [[track(1, WHOLE)]] * 600 + [[jumped]] + [[]] * 50 + [[track(1, WHOLE)]] * 100
     assert kinds(watch(zone, frames)) == ["zone_enter"]
 
 
@@ -258,7 +263,7 @@ def test_vehicle_stops(road):
     frames = [[vehicle(x)] for x in range(100, 500, 10)] + [[vehicle(500)]] * 150
     entered, stalled = watch(road, frames)
     assert (entered.kind, stalled.kind, stalled.data["dwell_s"]) == ("zone_enter", "stalled", 10)
-    assert stalled.timestamp == 13.6  # it stops at 4 s, but half of it is there at 3.6 s
+    assert stalled.timestamp == 14  # it stops at 4 s
     assert road.alert == "stalled"
     assert kinds(road.finish()) == ["zone_exit"]  # nobody knows how long it stayed there
 
@@ -294,6 +299,40 @@ def test_stalled_vehicle_vanishes(road):
         "dwell_clear",
         "zone_exit",
     ]
+
+
+def test_vehicle_stops_twice(road):
+    """The second stop is timed from its own beginning."""
+    road.stalled_alert_s = 20
+    drive = [[vehicle(300 + 10 * i)] for i in range(30)]
+    events = watch(road, [[vehicle(300)]] * 150 + drive + [[vehicle(600)]] * 400 + [[]] * 200)
+    stalled, clear = (e for e in events if e.kind.startswith("stalled"))
+    assert stalled.timestamp == pytest.approx(38, abs=0.5)  # it stops at 18 s
+    assert clear.data["dwell_s"] == pytest.approx(40, abs=0.5)
+
+
+def test_two_short_stops(road):
+    """The first alert ends before the second one begins."""
+    road.stalled_alert_s = 3
+    drive = [[vehicle(300 + 10 * i)] for i in range(12)]
+    events = watch(road, [[vehicle(300)]] * 50 + drive + [[vehicle(420)]] * 50)
+    assert [kind for kind, _ in alerts(events)] == ["stalled", "stalled_clear", "stalled"]
+
+
+def test_alerts_are_switched_off(road):
+    """As in the dashboard, while they are on."""
+    road.dwell_alert_s = 5
+    watch(road, [[vehicle(500)]] * 200)
+    road.dwell_alert_s = road.stalled_alert_s = None
+    ended = road.update(FrameContext([vehicle(500)], 200, 20.0))
+    assert kinds(ended) == ["dwell_clear", "stalled_clear"]
+    assert road.alert is None
+
+
+def test_zone_is_removed(road):
+    road.dwell_alert_s = 5
+    watch(road, [[vehicle(500)]] * 200)
+    assert kinds(road.remove()) == ["stalled_clear", "dwell_clear", "zone_exit"]
 
 
 def test_slow_traffic(road):
@@ -353,6 +392,18 @@ def test_person_leaves(road):
     ]
 
 
+def test_queue_moves_up(road):
+    """Every 20 s, all five cars drive on for 2 s, by the length of one car."""
+    frames = []
+    for i in range(1200):
+        moved = 100 * (i // 200 + min(1, i % 200 / 20))
+        frames.append([vehicle(moved - 100 * n, n) for n in range(5) if moved - 100 * n > 0])
+    events = alerts(
+        watch(Zone([(0, 100), (2000, 100), (2000, 300), (0, 300)], "road", None, 10), frames)
+    )
+    assert [kind for kind, _ in events if kind.startswith("congestion")] == ["congestion"]
+
+
 def test_queue_is_one_alert(road):
     """Four cars stop one after the other. After 40 s, the first three drive on."""
     frames = []
@@ -365,5 +416,5 @@ def test_queue_is_one_alert(road):
     (_, began), (_, ended), (_, stalled) = alerts(events)
     assert [kind for kind, _ in alerts(events)] == ["congestion", "congestion_clear", "stalled"]
     assert next(e for e in events if e.kind == "congestion").data["vehicles"] == 4
-    assert (began, ended) == (17.7, 40)
+    assert (began, ended) == (17.6, 40)
     assert stalled == 50.1  # the fourth car, once the queue has been gone for 10 s

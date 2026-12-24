@@ -149,7 +149,7 @@ flowcount --input sample --strip runs/strip.jpg
 
 ![Rows of vehicles seen from above, with a yellow tick over nearly every one.](assets/strip.jpg)
 
-Time runs from left to right, and everything that drove over a line is in the picture. Each yellow tick is a counted vehicle, so a vehicle without a tick was missed. Here that happened once, in the third row at 22 seconds.
+Time runs from left to right, and everything that drove over a line is in the picture. Each yellow tick is a counted vehicle, so a vehicle without a tick was missed. Here that happened once, in the third row at 22 seconds. The vehicle at the very left of that row was already on the line when the clip began.
 
 ### Save the numbers
 
@@ -211,7 +211,7 @@ These are the three clips above, counted by eye and by FlowCount:
 
 YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
 
-These clips were filmed in daylight, from above, by a camera that stands still. Expect more mistakes at night, in the rain, or where vehicles hide each other. Save a `--strip` to see how well it works on your road.
+These clips were filmed in daylight, from above, by a camera that stands still. City traffic, where vehicles hide each other, is harder: on [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. Expect more mistakes at night or in the rain, too. Save a `--strip` to see how well it works on your road.
 
 On 4 CPU cores without a GPU, YOLO11n runs at 25 frames a second and YOLO11s at 14. With `--detect-every 2` it is about twice as fast, but misses more fast vehicles. On an Intel processor it also helps to [export the model to OpenVINO](docs/examples.md#make-it-faster-without-a-gpu).
 

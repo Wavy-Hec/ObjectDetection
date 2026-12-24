@@ -7,7 +7,7 @@ docker build -t flowcount .
 docker run --rm -p 127.0.0.1:7860:7860 flowcount
 ```
 
-To count your own camera, build it with YOLO. The image then takes 10 GB.
+To count with your own camera, build the image with YOLO. It then takes 10 GB.
 
 ```bash
 docker build --build-arg EXTRAS=web,yolo -t flowcount .

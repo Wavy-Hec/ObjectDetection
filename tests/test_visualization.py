@@ -176,6 +176,7 @@ def test_labels_do_not_overlap():
 
 
 def test_objects_outside_the_picture():
+    """Drawing them must not raise an error."""
     canvas = road()
     draw_vehicles(canvas, [track(1, (-80, -40, 30, 50)), track(2, (1250, 700, 1400, 900))])
     draw_vehicles(canvas, [track(3, (-300, -300, -200, -200))], {3: "counted"})

@@ -3,6 +3,8 @@
     python scripts/evaluate.py ua_detrac_training_set
     python scripts/evaluate.py ua_detrac_training_set --detect-every 3
     python scripts/evaluate.py ua_detrac_training_set --without lookalikes
+    python scripts/evaluate.py ua_detrac_training_set --set LINE_MARGIN=0.2
+    python scripts/evaluate.py ua_detrac_training_set --lines proposed
 
 The folder has to contain the 11 recordings below, from the UA-DETRAC dataset (Wen et al.,
 2020). They are in ua_detrac_training_set.zip on
@@ -10,8 +12,9 @@ https://huggingface.co/datasets/abhineet123/ua_detrac. YOLO's boxes are saved ne
 pictures, so only the first run takes long.
 
 A labeled vehicle has crossed a line if its first and its last position are on different
-sides. FlowCount is right if it counts a vehicle in the same direction, at most 25 frames and
-100 pixels away from there. Whatever else it counts is extra.
+sides. FlowCount has found it if it counts something in the same direction, at most 25 frames
+earlier or later, that is at most 50 pixels away from where the labeled vehicle is at that
+moment. Whatever else it counts is extra, except in areas where nothing was labeled.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import csv
 import json
 import math
 from collections import defaultdict
+from inspect import signature
 from pathlib import Path
 
 import cv2
@@ -28,14 +32,23 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 import flowcount.analytics.line_counter as line_counter
-import flowcount.tracker as tracker
-from flowcount import AnalyticsManager, Detection, LineCrossingCounter, ObjectDetector
+from flowcount import (
+    AnalyticsManager,
+    Detection,
+    LineCrossingCounter,
+    ObjectDetector,
+    boxes,
+    motion,
+    riders,
+    tracker,
+)
 from flowcount.analytics.base import orient, segments_intersect
-from flowcount.boxes import share_inside
+from flowcount.learning import LayoutLearner
 from flowcount.pipeline import Pipeline
 
 VEHICLES = {"car", "truck", "bus"}  # the dataset has no motorcycles or bicycles
-MAX_FRAMES, MAX_PIXELS = 25, 100
+MAX_FRAMES, MAX_PIXELS = 25, 50
+NO_PAIR = 1e6
 
 
 def level(*heights):
@@ -84,17 +97,36 @@ def switch_off(rule: str) -> dict:
 RULES = ("lookalikes", "second-round", "double-boxes", "grow", "origin", "margin")
 
 
+def change(setting: str) -> dict:
+    """Read "NAME=VALUE": a number from docs/rules.md, or an option of the tracker.
+
+    Returns options for the tracker.
+    """
+    name, _, value = setting.partition("=")
+    if name in signature(tracker.Tracker).parameters:
+        return {name: float(value)}
+    modules = [m for m in (boxes, motion, riders, tracker, line_counter) if hasattr(m, name)]
+    if not modules:
+        raise SystemExit(f"there is no number called {name}")
+    for module in modules:  # those that import it have a copy of their own
+        setattr(module, name, float(value))
+    return {}
+
+
 class SavedBoxes:
     """What YOLO finds in a recording, from the file next to its pictures."""
 
     def __init__(self, folder: Path, model: str):
         file = folder / f"{Path(model).stem}.json"
         if not file.exists():
+            pictures = sorted(folder.glob("*.jpg"))
+            if not pictures:
+                raise SystemExit(f"{folder} has no pictures")
             print(f"Looking for vehicles in {folder.name} with {model}")
             yolo = ObjectDetector(model, target_classes=VEHICLES)
             found = [
                 [(d.bbox, d.class_label, d.confidence) for d in yolo.detect(cv2.imread(str(path)))]
-                for path in sorted(folder.glob("*.jpg"))
+                for path in pictures
             ]
             file.write_text(json.dumps(found))
         self.frames = json.loads(file.read_text())
@@ -102,6 +134,15 @@ class SavedBoxes:
     def detect(self, frame: np.ndarray) -> list[Detection]:
         """The frame is only its number here."""
         return [Detection(*box) for box in self.frames[int(frame[0, 0])]]
+
+
+def proposed_lines(yolo: SavedBoxes) -> list:
+    """The lines that --learn-layout proposes for a recording."""
+    learner = LayoutLearner()
+    pipeline = Pipeline(yolo, tracker.Tracker(), analytics_manager=AnalyticsManager([learner]))
+    for frame in range(len(yolo.frames)):
+        pipeline.process_frame(np.array([[frame]]), annotate=False, timestamp=frame / 25)
+    return [(tuple(line.p1), tuple(line.p2)) for line in learner.propose()]
 
 
 def middle(box) -> tuple[float, float]:
@@ -123,7 +164,7 @@ def read_labels(folder: Path) -> tuple[list[dict], list]:
 
 
 def true_crossings(paths: list[dict], line) -> list[tuple]:
-    """(frame, direction, place) for every labeled vehicle that crossed the line."""
+    """(frame, direction, path) for every labeled vehicle that crossed the line."""
     crossings = []
     for path in paths:
         sides = [(frame, center, orient(*line, center)) for frame, center in sorted(path.items())]
@@ -134,43 +175,49 @@ def true_crossings(paths: list[dict], line) -> list[tuple]:
         pairs = list(zip(sides, sides[1:], strict=False))
         before, after = [p for p in pairs if (p[0][2] > 0) != (p[1][2] > 0)][-1]
         if segments_intersect(before[1], after[1], *line):
-            crossings.append((after[0], "in" if after[2] > 0 else "out", after[1]))
+            crossings.append((after[0], "in" if after[2] > 0 else "out", path))
     return crossings
 
 
-def count(boxes: SavedBoxes, lines, unlabeled, detect_every: int, options: dict) -> list[list]:
-    """The same from FlowCount, for each line."""
+def count(yolo: SavedBoxes, lines, detect_every: int, options: dict) -> list[list]:
+    """(frame, direction, place) for every vehicle that FlowCount counts, for each line."""
     counters = [LineCrossingCounter(*line, name=str(i)) for i, line in enumerate(lines)]
     pipeline = Pipeline(
-        boxes,
+        yolo,
         tracker.Tracker(**options),
         analytics_manager=AnalyticsManager(counters),
         detect_every=detect_every,
     )
     crossings: list[list] = [[] for _ in lines]
-    for frame in range(len(boxes.frames)):
+    for frame in range(len(yolo.frames)):
         result = pipeline.process_frame(np.array([[frame]]), annotate=False, timestamp=frame / 25)
         places = {track.id: track.get_center() for track in result.tracks}
         for event in result.events:
-            x, y = places[event.track_id]
-            if not any(share_inside([x, y, x + 1, y + 1], area) > 0 for area in unlabeled):
-                crossing = (frame, event.data["direction"], (x, y))
-                crossings[int(event.data["line"])].append(crossing)
+            crossing = (frame, event.data["direction"], places[event.track_id])
+            crossings[int(event.data["line"])].append(crossing)
     return crossings
 
 
-def compare(truth: list[tuple], counted: list[tuple]) -> tuple[int, int]:
+def compare(truth: list[tuple], counted: list[tuple], unlabeled: list) -> tuple[int, int]:
     """(missed, extra). Pairs them up so that they fit best in total."""
-    if not truth or not counted:
-        return len(truth), len(counted)
-    apart = np.full((len(truth), len(counted)), 1e6)
-    for i, (frame, direction, place) in enumerate(truth):
-        for j, (when, way, where) in enumerate(counted):
-            frames, pixels = abs(frame - when), math.dist(place, where)
-            if way == direction and frames <= MAX_FRAMES and pixels <= MAX_PIXELS:
-                apart[i, j] = frames + pixels / 4
-    pairs = sum(apart[i, j] < 1e6 for i, j in zip(*linear_sum_assignment(apart), strict=True))
-    return len(truth) - pairs, len(counted) - pairs
+    apart = np.full((len(truth), len(counted)), NO_PAIR)
+    for i, (frame, direction, path) in enumerate(truth):
+        for j, (when, way, place) in enumerate(counted):
+            if way != direction or abs(frame - when) > MAX_FRAMES:
+                continue
+            nearest = min(path, key=lambda labeled, when=when: abs(labeled - when))
+            pixels = math.dist(path[nearest], place)
+            if pixels <= MAX_PIXELS:
+                apart[i, j] = abs(frame - when) + pixels / 4
+    rows, columns = linear_sum_assignment(apart)
+    found = {j for i, j in zip(rows, columns, strict=True) if apart[i, j] < NO_PAIR}
+    extra = [
+        (x, y)
+        for j, (_, _, (x, y)) in enumerate(counted)
+        if j not in found
+        and not any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in unlabeled)
+    ]
+    return len(truth) - len(found), len(extra)
 
 
 def main() -> None:
@@ -181,20 +228,35 @@ def main() -> None:
     parser.add_argument("--model", default="yolo11n.pt")
     parser.add_argument("--detect-every", type=int, default=1, metavar="N")
     parser.add_argument("--without", choices=RULES, help="switch one of FlowCount's rules off")
+    parser.add_argument(
+        "--lines",
+        choices=("three", "proposed", "middle"),
+        default="three",
+        help="count at three fixed lines, at those that --learn-layout proposes, or across the "
+        "middle of the picture, as FlowCount does if it isn't given a line",
+    )
+    parser.add_argument("--set", metavar="NAME=VALUE", help="change a number from docs/rules.md")
     args = parser.parse_args()
 
+    # In the dataset, the folders have names like detrac_60_MVI_63563.
+    folders = {name: next(args.folder.glob(f"*{name}"), None) for name in LINES}
+    for name, folder in folders.items():
+        if folder is None:
+            parser.error(f"{args.folder} has no recording {name}")
+
     options = switch_off(args.without) if args.without else {}
+    options |= change(args.set) if args.set else {}
     total = np.zeros(3, dtype=int)
     print(f"{'':<12}{'crossings':>10}{'missed':>8}{'extra':>7}")
-    for name, lines in LINES.items():
-        folder = args.folder / name
+    for name, folder in folders.items():
         paths, unlabeled = read_labels(folder)
-        boxes = SavedBoxes(folder, args.model)
-        counted = count(boxes, lines, unlabeled, args.detect_every, options)
+        yolo = SavedBoxes(folder, args.model)
+        lines = {"three": LINES[name], "middle": level(270)}.get(args.lines) or proposed_lines(yolo)
+        counted = count(yolo, lines, args.detect_every, options)
         result = np.zeros(3, dtype=int)
         for line, crossings in zip(lines, counted, strict=True):
             truth = true_crossings(paths, line)
-            result += [len(truth), *compare(truth, crossings)]
+            result += [len(truth), *compare(truth, crossings, unlabeled)]
         print(f"{name:<12}{result[0]:>10}{result[1]:>8}{result[2]:>7}")
         total += result
     print(f"{'total':<12}{total[0]:>10}{total[1]:>8}{total[2]:>7}")

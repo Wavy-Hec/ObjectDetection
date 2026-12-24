@@ -48,6 +48,14 @@ def test_picture_is_moved_back(scene, camera):
     assert difference(steady.steady(moved), scene) < 2.5
 
 
+def test_first_pictures_are_black(scene):
+    """Some cameras need a moment. The first real picture is the one to compare with."""
+    steady = Stabilizer()
+    for frame in [np.zeros_like(scene)] * 3 + [scene]:
+        assert np.array_equal(steady.steady(frame), frame)
+    assert difference(steady.steady(seen(scene, shift(20))), scene) < 2.5
+
+
 def test_frame_without_an_answer(scene):
     """The last movement still holds."""
     steady = Stabilizer()
@@ -99,7 +107,7 @@ def test_steady_source():
         assert np.array_equal(clip.read()[1], first)
 
 
-def test_end_of_the_video(tmp_path):
+def test_end_of_the_video():
     clip = SteadySource(VideoFileSource(str(sample.VIDEO)))
     clip.source.read = lambda: (False, None)
     assert clip.read() == (False, None)

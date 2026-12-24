@@ -37,7 +37,7 @@ from ..options import (
     add_shared_arguments,
     add_webhook_argument,
     build_detector,
-    is_same_file,
+    check_outputs,
     layout_file,
     open_exporters,
     open_source,
@@ -226,8 +226,7 @@ def engine_for(args: argparse.Namespace) -> DashboardEngine:
     """The engine for a video or camera, set up as the options say."""
     config = resolve_config(args)
     source = open_source(args, config)
-    if args.export_csv and is_same_file(args.export_csv, args.input):
-        raise ValueError(f"{args.export_csv} is the input video itself, and would be overwritten")
+    check_outputs(args.input, (args.export_csv, args.export_db))
 
     file = Path(args.layout) if args.layout else layout_file(source)
     layout = Layout.load(file) if args.layout and file.exists() else usual_layout(args, source)

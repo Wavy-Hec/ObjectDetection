@@ -68,7 +68,6 @@ class Track:
     velocity: tuple[float, float] = (0.0, 0.0)  # pixels per frame
     # Centers of its detected boxes, oldest first.
     history: list[tuple[float, float]] = field(default_factory=list)
-    class_id: int = -1
 
     def __repr__(self):
         return (
@@ -96,18 +95,16 @@ class _Followed:
         self.time_since_update = 0  # frames since the last detection
         self.misses = 0  # how often YOLO has run since then
         self.confidence = det.confidence
-        # (class name, class id) -> confidence of all its detections added up
-        self.votes: defaultdict[tuple[str, int], float] = defaultdict(float)
+        # class name -> confidence of all its detections added up
+        self.votes: defaultdict[str, float] = defaultdict(float)
         self.history: deque[tuple[float, float]] = deque(maxlen=HISTORY_LENGTH)
         self._remember(det)
 
     def _remember(self, det: Detection) -> None:
         """Add a detection to the votes and the history."""
         if isinstance(det, BikeWithRider):  # the person seen until now was riding this bike
-            for label in list(self.votes):
-                if label[0] == "person":
-                    del self.votes[label]
-        self.votes[det.class_label, det.class_id] += det.confidence
+            self.votes.pop("person", None)
+        self.votes[det.class_label] += det.confidence
         x1, y1, x2, y2 = det.bbox
         self.history.append(((x1 + x2) / 2, (y1 + y2) / 2))
 
@@ -125,13 +122,13 @@ class _Followed:
         self._remember(det)
 
     def miss(self) -> None:
-        """YOLO didn't find it. It is probably occluded, so its size stays the same."""
+        """YOLO didn't find it. It is probably hidden, so its size stays the same."""
         self.misses += 1
         self.motion.stop_resizing()
 
     def is_same_bike(self, det: Detection) -> bool:
         """True if one box is around a bike and its rider, and the other around only one of them."""
-        labels = (self.label[0], det.class_label)
+        labels = (self.label, det.class_label)
         if labels == ("person", "person"):
             return False
         return (
@@ -146,27 +143,25 @@ class _Followed:
         """
         if det.class_label == "person":
             self.motion.stop_resizing()
-            det = Detection(self.motion.bbox, self.label[0], det.confidence, self.label[1])
+            det = Detection(self.motion.bbox, self.label, det.confidence)
         self.update(det)
 
     @property
-    def label(self) -> tuple[str, int]:
-        """The (class name, class id) with the highest total confidence so far."""
+    def label(self) -> str:
+        """The class name with the highest total confidence so far."""
         return max(self.votes, key=self.votes.__getitem__)
 
     def as_track(self) -> Track:
-        class_label, class_id = self.label
         return Track(
             id=self.id,
             bbox=self.motion.bbox,
-            class_label=class_label,
+            class_label=self.label,
             confidence=self.confidence,
             age=self.age,
             hits=self.hits,
             time_since_update=self.time_since_update,
             velocity=self.motion.velocity,
             history=list(self.history),
-            class_id=class_id,
         )
 
 
@@ -291,7 +286,7 @@ class Tracker:
             return math.dist(center, ((x1 + x2) / 2, (y1 + y2) / 2)) < near
 
         return any(
-            track.label[0] in BIKES
+            track.label in BIKES
             and len(track.history) >= PARKED_AFTER
             and is_here(track.history[-PARKED_AFTER])
             and is_here(track.history[-1])
@@ -319,7 +314,7 @@ class Tracker:
             scores[:, newborn] = iou_matrix(grow(boxes, by), grow(predicted[newborn], by))
         if self.class_aware:
             found = np.array([self._kind(d.class_label) for d in detections])
-            known = np.array([self._kind(t.label[0]) for t in tracks])
+            known = np.array([self._kind(t.label) for t in tracks])
             scores[found[:, None] != known[None, :]] = 0.0
 
         rows, columns = linear_sum_assignment(scores, maximize=True)

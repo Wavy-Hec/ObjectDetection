@@ -1,13 +1,7 @@
 """Proposes counting lines: one across each direction of traffic.
 
-This remembers the path of every vehicle, and tries a line across the road at many places on
-these paths. Each vehicle that crosses the line in the main direction counts +1, every other
-crossing -1, and the line with the highest sum wins. The second line is found in the same way,
-for traffic in the other direction.
-
-So there is no rule for what a good place looks like. Where YOLO finds vehicles late or loses
-them, fewer paths cross. Where a line reaches into the other side of the road, some vehicles
-cross it the wrong way.
+This remembers the path of every vehicle, tries a line at many places on these paths, and keeps
+the one that most vehicles cross in the same direction. docs/DESIGN.md explains the steps.
 """
 
 from __future__ import annotations
@@ -78,13 +72,14 @@ class ProposedLine:
     p1: np.ndarray
     p2: np.ndarray
     travel: np.ndarray  # the direction in which most vehicles cross it
-    vehicles: np.ndarray  # numbers of the paths that cross it in this direction
-    others: int  # all other crossings
+    vehicles: np.ndarray  # numbers of the paths that cross it like this and no earlier line
+    ins: int  # all crossings in this direction
+    outs: int  # crossings in the other direction
     depth: float  # mean depth of the steps that cross it
 
     @property
     def score(self) -> int:
-        return len(self.vehicles) - self.others
+        return len(self.vehicles) - self.outs
 
 
 class LayoutLearner(Analyzer):
@@ -145,7 +140,7 @@ class LayoutLearner(Analyzer):
             p1, p2 = (int(a[0]), int(a[1])), (int(b[0]), int(b[1]))
             name = ("up", "right", "down", "left")[round(inward_angle(p1, p2) / 90) % 4]
             layout.lines.append(LineSpec(name, (p1, p2)))
-            canvas.count_line(p1, p2, name, len(line.vehicles), line.others)
+            canvas.count_line(p1, p2, name, line.ins, line.outs)
         layout.save(file)
         save_picture(picture_of(file), canvas.frame)
         return [Path(file), picture_of(file)]
@@ -161,7 +156,7 @@ def _best_line(
 ) -> ProposedLine | None:
     """The best part of the line through a place, at right angles to a direction of travel.
 
-    Vehicles that cross one of the ``lines`` already count as others.
+    ``lines`` are those that were found earlier.
     """
     travel = travel / np.hypot(*travel)
     along = np.array([travel[1], -travel[0]])  # so that crossing it in this direction is "in"
@@ -175,18 +170,16 @@ def _best_line(
     where = (points - place) @ along
 
     order = np.argsort(where)
-    steps, where, moved, after = steps[order], where[order], moved[order], after[order]
-    has_line = np.isin(steps.vehicle, [v for line in lines for v in line.vehicles])
-    counts = (after > 0) & ~has_line
+    steps, where, moved, is_in = steps[order], where[order], moved[order], after[order] > 0
 
-    part = _best_part(where, steps.size, np.where(counts, 1, -1))
+    part = _best_part(where, steps.size, np.where(is_in, 1, -1))
     if part is None:
         return None
     first, last = part
-    mine = np.arange(first, last + 1)[counts[first : last + 1]]
+    ins = first + np.flatnonzero(is_in[first : last + 1])
 
     # Go on a little behind both ends, but at most to the middle between there and the next path.
-    beyond = REACH_BEYOND * float(np.median(steps.size[mine]))
+    beyond = REACH_BEYOND * float(np.median(steps.size[ins]))
     left, right = where[first] - beyond, where[last] + beyond
     if first > 0:
         left = max(left, (where[first - 1] + where[first]) / 2)
@@ -195,10 +188,11 @@ def _best_line(
     return ProposedLine(
         p1=place + left * along,
         p2=place + right * along,
-        travel=moved[mine].sum(axis=0),
-        vehicles=steps.vehicle[mine],
-        others=last + 1 - first - len(mine),
-        depth=float(steps.depth[mine].mean()),
+        travel=moved[ins].sum(axis=0),
+        vehicles=np.setdiff1d(steps.vehicle[ins], [v for line in lines for v in line.vehicles]),
+        ins=len(ins),
+        outs=last + 1 - first - len(ins),
+        depth=float(steps.depth[ins].mean()),
     )
 
 

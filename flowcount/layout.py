@@ -176,7 +176,7 @@ def _items(data: dict, kind: str):
     free = (f"{kind}{i}" for i in itertools.count(1) if f"{kind}{i}" not in given)
     names: set[str] = set()
     for item in items:
-        name = " ".join(str(item.get("name") or next(free)).split())  # on one line
+        name = " ".join(str(item.get("name") or "").split()) or next(free)  # on one line
         if len(name) > MAX_NAME_LENGTH:
             raise ValueError(
                 f"{name[:20]}...: a name can have at most {MAX_NAME_LENGTH} characters"
@@ -209,7 +209,10 @@ def _read_zone(name: str, item: dict, points: tuple) -> ZoneSpec:
     alerts = {alert: item.get(alert) for alert in ZONE_ALERTS}
     for alert, seconds in alerts.items():
         if seconds is not None and not (_is_number(seconds) and seconds > 0):
-            raise ValueError(f"{name}: {alert} should be a number of seconds, got {seconds!r}")
+            raise ValueError(
+                f"{name}: {alert} should be a number of seconds, more than 0 and less than "
+                f"{LARGEST_NUMBER:,.0f}, got {seconds!r}"
+            )
     return ZoneSpec(name, points, **alerts)
 
 

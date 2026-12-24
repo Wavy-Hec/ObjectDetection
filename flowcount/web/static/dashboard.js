@@ -54,7 +54,8 @@ function show(stats) {
   $("credit").hidden = stats.mode !== "sample" || editing();
 
   if (!stats.counts) return; // nothing counted yet
-  $("counts").hidden = $("history").hidden = false;
+  $("counts").hidden = false;
+  $("history").hidden = !stats.lines.length && !stats.history.some(([, ins, outs]) => ins + outs);
   if (changed("since", stats.since)) lastAlert.time = null; // counted again, so times repeat
   showEvents(stats.events);
   showSigns(stats.lines, stats.zones);
@@ -63,7 +64,7 @@ function show(stats) {
 }
 
 function statusLine(stats) {
-  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished", "no signal": "No signal", error: "Stopped" }[stats.status];
+  if (stats.status !== "ok") return { warming: "Starting", finished: "Finished", "no signal": "No signal", error: "Problem" }[stats.status];
   const speed = stats.fps < 10 ? stats.fps : Math.round(stats.fps);
   return (
     (isCamera ? `Counting since ${hourMinute(stats.since)}` : minutes(stats.time) + (stats.duration ? ` of ${minutes(stats.duration)}` : "")) +
@@ -84,7 +85,7 @@ function changed(what, value) {
 
 // What a red zone sign says.
 const REASONS = {
-  dwell: "Stay too long",
+  dwell: "Long stay",
   stalled: "Vehicle standing still",
   intrusion: "Person inside",
   congestion: "Queue",
@@ -93,7 +94,7 @@ const REASONS = {
 // Like road signs in the US: green for lines, blue for zones, and red for a wrong-way
 // driver or an alert in a zone.
 function showSigns(lines, zones) {
-  const wrongWay = lines.map((line) => line.name === lastAlert.where && Date.now() < lastAlert.until);
+  const wrongWay = lines.map((line) => line.name === lastAlert.line && Date.now() < lastAlert.until);
   if (!changed("signs", [lines, zones, wrongWay, layout?.lines])) return;
   const sign = (kind, name, ...content) =>
     html("section", { class: `sign ${kind}` }, html("div", {}, html("h2", {}, name), ...content));
@@ -138,13 +139,14 @@ function inwardAngle(points) {
 }
 
 const ALERT_SHOWN_MS = 8000;
-const lastAlert = { where: null, time: null, until: 0 }; // until: when to stop showing it
+// line: the name, if somebody crossed it the wrong way. until: when to stop showing the alert.
+const lastAlert = { line: null, time: null, until: 0 };
 
 function showEvents(events) {
   const newest = events.findLast((event) => event.alert);
   if (newest && newest.time !== lastAlert.time) {
     const pageJustOpened = lastAlert.time === null && drawn.events === undefined;
-    Object.assign(lastAlert, { time: newest.time, where: newest.where });
+    Object.assign(lastAlert, { time: newest.time, line: newest.kind === "wrong_way" ? newest.where : null });
     if (!pageJustOpened) lastAlert.until = Date.now() + ALERT_SHOWN_MS;
     $("alert").textContent = newest.text;
   }
@@ -280,7 +282,6 @@ function connect() {
     const stats = JSON.parse(message.data);
     if (layoutVersion === null) showPicture(); // just connected, perhaps after a server restart
     if (layoutVersion !== stats.layout_version) {
-      if (editing() && !saving) showProblem("The lines were changed in another window. If you save now, those changes are lost.");
       layoutVersion = stats.layout_version;
       loadLayout();
     }
@@ -294,7 +295,11 @@ function connect() {
 }
 
 async function loadLayout() {
+  const before = JSON.stringify([layout?.lines, layout?.zones]);
   layout = await (await fetch("/api/layout")).json();
+  if (editing() && !saving && JSON.stringify([layout.lines, layout.zones]) !== before) {
+    showProblem("The lines were changed in another window. If you save now, those changes are lost.");
+  }
   const [width, height] = layout.frame;
   const picture = document.querySelector(".picture");
   picture.style.aspectRatio = `${width} / ${height}`;
@@ -341,39 +346,26 @@ function drawDraft() {
   for (const zone of draft.zones) addToEditor("zone", zone, draft.zones);
 }
 
-// One line or zone: its shape and handles on the picture, its settings in the list.
 function addToEditor(kind, item, group) {
+  const redraw = drawShape(kind, item);
+  $("items").append(settingsRow(kind, item, group, redraw));
+}
+
+// Draw a line or zone on the picture. Returns a function that updates it after a change.
+function drawShape(kind, item) {
   const [width, height] = draft.frame;
   const px = width / (editor.clientWidth || width); // one screen pixel, in picture units
   const shape = svg("polygon", { class: `shape ${kind}` });
   const inArrow = svg("path", { class: "arrow", d: kind === "line" ? ARROW : "" });
   const label = svg("text", { class: "tag", "font-size": 16 * px, "stroke-width": 4 * px, "text-anchor": "middle" });
-  const handles = item.points.map((point, i) => {
-    const handle = svg("circle", {
-      class: "handle", r: 7 * px, tabindex: 0, role: "button",
-      onpointerdown: (event) => handle.setPointerCapture(event.pointerId),
-      onpointermove: (event) => {
-        if (!handle.hasPointerCapture(event.pointerId)) return;
-        const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(editor.getScreenCTM().inverse());
-        move(i, at.x, at.y);
-      },
-      onkeydown: (event) => {
-        const step = event.shiftKey ? 1 : width / 100;
-        const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
-        if (dx === undefined) return;
-        event.preventDefault();
-        move(i, item.points[i][0] + dx * step, item.points[i][1] + dy * step);
-      },
-    });
-    return handle;
-  });
+  const inside = (value, most) => Math.round(Math.min(Math.max(value, 0), most));
+  const handles = item.points.map((_, i) =>
+    pointHandle(7 * px, () => item.points[i], (x, y) => {
+      item.points[i] = [inside(x, width), inside(y, height)];
+      redraw();
+    }));
 
-  function move(i, x, y) {
-    item.points[i] = [Math.round(Math.min(Math.max(x, 0), width)), Math.round(Math.min(Math.max(y, 0), height))];
-    place();
-  }
-
-  function place() {
+  function redraw() {
     shape.setAttribute("points", item.points.join(" "));
     handles.forEach((handle, i) => {
       handle.setAttribute("cx", item.points[i][0]);
@@ -398,42 +390,81 @@ function addToEditor(kind, item, group) {
 
   editor.prepend(shape); // below everything else, or a zone would cover the handles of a line inside it
   editor.append(inArrow, label, ...handles);
-  place();
+  redraw();
+  return redraw;
+}
 
-  const redraw = (change) => (event) => {
-    const buttons = () => [...$("items").querySelectorAll("button")];
-    const at = buttons().indexOf(event.currentTarget);
-    change();
-    drawDraft();
-    (buttons()[at] ?? buttons().at(-1) ?? $("add-line")).focus();
-  };
+// A white point that can be dragged. The arrow keys move it by 1% of the picture's width, or by
+// one pixel together with Shift.
+function pointHandle(radius, place, moveTo) {
+  const handle = svg("circle", {
+    class: "handle", r: radius, tabindex: 0, role: "button",
+    onpointerdown: (event) => handle.setPointerCapture(event.pointerId),
+    onpointermove: (event) => {
+      if (!handle.hasPointerCapture(event.pointerId)) return;
+      const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(editor.getScreenCTM().inverse());
+      moveTo(at.x, at.y);
+    },
+    onkeydown: (event) => {
+      const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
+      if (dx === undefined) return;
+      event.preventDefault();
+      const step = event.shiftKey ? 1 : draft.frame[0] / 100;
+      const [x, y] = place();
+      moveTo(x + dx * step, y + dy * step);
+    },
+  });
+  return handle;
+}
+
+// The settings of a line or zone, as a row in the list below the picture.
+function settingsRow(kind, item, group, redraw) {
   const field = (text, input) => html("label", {}, text, input);
-  const settings = [
-    field(kind === "line" ? "Line name" : "Zone name", html("input", { value: item.name, maxlength: 40, required: "", oninput: (e) => { item.name = e.target.value; place(); } })),
-  ];
+  // A button that changes the draft. Everything is drawn again, and the focus stays where it was.
+  const button = (text, change, style = null) =>
+    html("button", {
+      type: "button", class: style,
+      onclick: (event) => {
+        const buttons = () => [...$("items").querySelectorAll("button")];
+        const at = buttons().indexOf(event.currentTarget);
+        change();
+        drawDraft();
+        (buttons()[at] ?? buttons().at(-1) ?? $("add-line")).focus();
+      },
+    }, text);
+  const name = html("input", {
+    value: item.name, maxlength: 100, required: "",
+    oninput: () => { item.name = name.value; redraw(); },
+  });
+  const remove = button("Remove", () => group.splice(group.indexOf(item), 1), "quiet");
+
   if (kind === "line") {
     const choices = [["", "Both ways"], ["in", "In only"], ["out", "Out only"]].map(([value, text]) =>
       html("option", { value, selected: value === (item.expect ?? "") ? "" : null }, text));
-    settings.push(
-      field("Expected direction", html("select", { onchange: (e) => { item.expect = e.target.value || null; } }, ...choices)),
-      html("button", { type: "button", onclick: redraw(() => item.points.reverse()) }, "Swap in and out"),
+    const expect = html("select", { onchange: () => { item.expect = expect.value || null; } }, ...choices);
+    return html(
+      "li", { class: kind },
+      field("Line name", name), field("Expected direction", expect),
+      button("Swap in and out", () => item.points.reverse()), remove,
     );
-  } else {
-    settings.push(html("button", { type: "button", onclick: redraw(() => addCorner(item.points)) }, "Add corner"));
   }
-  settings.push(html("button", { type: "button", class: "quiet", onclick: redraw(() => group.splice(group.indexOf(item), 1)) }, "Remove"));
-  if (kind === "zone") {
-    const seconds = (text, alert) =>
-      field(text, html("input", {
-        type: "number", min: 0.1, step: "any", placeholder: "never", value: item[alert] ?? "",
-        oninput: (e) => { item[alert] = e.target.value ? Number(e.target.value) : null; },
-      }));
-    settings.push(html(
+  const seconds = (alert) => {
+    const input = html("input", {
+      type: "number", min: 0, max: 999999, step: "any", placeholder: "never", value: item[alert] ?? "",
+      oninput: () => { item[alert] = input.value ? Number(input.value) : null; },
+    });
+    return input;
+  };
+  return html(
+    "li", { class: kind },
+    field("Zone name", name), button("Add corner", () => addCorner(item.points)), remove,
+    html(
       "fieldset", {}, html("legend", {}, "Seconds until an alert"),
-      seconds("Any stay", "dwell"), seconds("Vehicle standing still", "stalled"), seconds("Person inside", "intrusion"),
-    ));
-  }
-  $("items").append(html("li", { class: kind }, ...settings));
+      field("Any stay", seconds("dwell")),
+      field("Vehicle standing still", seconds("stalled")),
+      field("Person inside", seconds("intrusion")),
+    ),
+  );
 }
 
 // Put a new corner in the middle of the zone's longest side.
@@ -451,7 +482,11 @@ function addItem(kind, points) {
   let n = 1;
   while (taken.has(`${kind}${n}`)) n += 1;
   const [width, height] = draft.frame;
-  group.push({ name: `${kind}${n}`, points: points.map(([x, y]) => [Math.round(x * width), Math.round(y * height)]) });
+  const down = 0.1 * (group.length % 4); // so that it doesn't cover the one before
+  group.push({
+    name: `${kind}${n}`,
+    points: points.map(([x, y]) => [Math.round(x * width), Math.round((y + down) * height)]),
+  });
   drawDraft();
 }
 

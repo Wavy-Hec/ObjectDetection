@@ -32,7 +32,6 @@ class LineCrossingCounter(Analyzer):
         p1: Point,
         p2: Point,
         name: str = "line",
-        classes: set[str] | None = None,
         expected_direction: str | None = None,
     ):
         """
@@ -41,7 +40,6 @@ class LineCrossingCounter(Analyzer):
                 and looking at p2, "in" is the right-hand side. Swap the two
                 points to swap "in" and "out".
             name: Label for this line (used in events and overlay).
-            classes: Count only these class labels (None = all).
             expected_direction: "in" or "out". A crossing in the opposite
                 direction also returns a ``wrong_way`` event, and the line
                 is drawn in red for a moment.
@@ -53,7 +51,6 @@ class LineCrossingCounter(Analyzer):
         if self.p1 == self.p2:
             raise ValueError("a counting line needs two different points")
         self.name = name
-        self.classes = classes
         self.expected_direction = expected_direction
         # direction -> class label -> number of vehicles
         self.counts: dict[str, dict[str, int]] = {"in": defaultdict(int), "out": defaultdict(int)}
@@ -86,8 +83,6 @@ class LineCrossingCounter(Analyzer):
         if self._first_frame is None:
             self._first_frame = ctx.frame_index
         for track in ctx.tracks:
-            if self.classes and track.class_label not in self.classes:
-                continue
             self._last_seen[track.id] = ctx.frame_index
             side = self._crossed_to(track, ctx)
             if side is None:

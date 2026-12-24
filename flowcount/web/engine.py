@@ -17,11 +17,11 @@ import cv2
 import numpy as np
 
 from .. import sample
-from ..analytics import AnalyticsManager, HeatmapAccumulator
+from ..analytics import AnalyticsManager, Event, HeatmapAccumulator
 from ..analytics.base import Analyzer
 from ..config import AppConfig
 from ..layout import Layout
-from ..options import build_tracker, ended_early, pick_detect_every
+from ..options import build_tracker, ended_early, measure_detect_every
 from ..pipeline import Pipeline, ProcessResult
 from ..video_source import VideoSource, create_video_source
 from .stats import PageStats
@@ -32,6 +32,11 @@ HEATMAP_EVERY_S = 2.0
 NO_SIGNAL_AFTER_S = 5.0
 RETRY_AFTER_S = 1.0  # after an error
 SAMPLE_PAUSE_S = 5.0  # between the end of the sample clip and its next start
+
+# How long stop() waits for the frame that is being processed, and then for the files and for
+# alerts that are still being sent.
+STOP_TIMEOUT_S = 5.0
+SAVE_TIMEOUT_S = 15.0
 
 # Pictures for the page are shrunk to this width. Counting uses the full size;
 # sending a 4K camera at full size would take about 280 Mbit/s per viewer.
@@ -94,7 +99,8 @@ class DashboardEngine:
         self._no_picture = False
         self._error: str | None = None
         self._finished = False
-        self._incomplete: str | None = None  # why the final counts are too low, if they are
+        self._saved = False  # the files are closed, or are being closed
+        self._final_problem: str | None = None  # what the page says at the end, if not all is well
 
         self.closing = False  # tells the video streams to end
         self._running = False
@@ -110,11 +116,11 @@ class DashboardEngine:
         if self._thread is None or not self._running:
             return  # not started, or stopped already
         self._running = False
-        self._thread.join(timeout=5.0)
-        if self._thread.is_alive() and not self._finished:  # it waits for a silent camera
-            with self._lock:
-                self._finished = True
-            self.analytics.finish()
+        self._thread.join(STOP_TIMEOUT_S)
+        # If it is still waiting for a silent camera, this closes the files. If it is closing
+        # them itself, let it finish.
+        if self._thread.is_alive() and self._save() is None:
+            self._thread.join(SAVE_TIMEOUT_S)
 
     def _work(self) -> None:
         # A video is played at its own speed. A camera sets the pace itself, and waiting
@@ -140,8 +146,15 @@ class DashboardEngine:
         # Closed on the thread that uses it: OpenCV can crash if a camera is closed
         # while another thread is still reading from it.
         self.source.release()
-        if not self._finished:
-            self.analytics.finish()
+        self._save()
+
+    def _save(self) -> list[Event] | None:
+        """Close the files and return the last events, or None if somebody else has done that."""
+        with self._lock:
+            if self._saved:
+                return None
+            self._saved = True
+        return self.analytics.finish()
 
     def tick(self) -> None:
         """Process one frame and publish the results."""
@@ -178,13 +191,15 @@ class DashboardEngine:
 
     def _process(self, pipeline: Pipeline, frame: np.ndarray) -> ProcessResult:
         if self.detect_every is None:
-            self.detect_every = pick_detect_every(self.detector, frame, self.source.fps)
+            self.detect_every = measure_detect_every(self.detector, frame, self.source.fps)
             pipeline.detect_every = self.detect_every
         try:
             result = pipeline.process_frame(frame, timestamp=self.source.timestamp)
         except Exception as error:
             with self._lock:
-                self._incomplete = describe(error)
+                self._final_problem = (
+                    f"The counts are incomplete, because a frame was skipped: {describe(error)}"
+                )
             raise
         self.page.add(result.events, self.source.timestamp)
         return result
@@ -205,15 +220,17 @@ class DashboardEngine:
 
     def _finish(self) -> None:
         """The video has ended: close the files and publish the last events."""
-        self.page.add(self.analytics.finish(), self.source.timestamp)
-        problem = str(self.analytics.problems[0]) if self.analytics.problems else None
+        self.page.add(self._save() or [], self.source.timestamp)
+        problem = None
+        if self.analytics.problems:
+            problem = f"Not everything was saved: {self.analytics.problems[0]}"
         if early := ended_early(self.source):
-            problem = early
+            problem = f"The counts are incomplete: {early}"
             logger.warning(problem)
         self._finished_at = time.monotonic()
         with self._lock:
             self._finished = True
-            self._incomplete = self._incomplete or problem
+            self._final_problem = self._final_problem or problem
             self._stats = {**self._stats, "events": list(self.page.events)}
 
     def _start_over(self) -> None:
@@ -221,13 +238,13 @@ class DashboardEngine:
         self.source.rewind()  # first, because this fails if the file has been moved
         if hasattr(self.detector, "rewind"):
             self.detector.rewind()
-        if not self._finished:
+        if not self._saved:
             self.analytics.discard()
         self.analytics = AnalyticsManager()
         self.pipeline = None
         with self._lock:
-            self._finished = False
-            self._incomplete = None
+            self._finished = self._saved = False
+            self._final_problem = None
 
     def _use_new_layout(self) -> None:
         """Switch to edited lines and zones, if there are any."""
@@ -266,7 +283,7 @@ class DashboardEngine:
 
     def status(self) -> str:
         """warming, ok, no signal, finished or error."""
-        if self._error or (self._finished and self._incomplete):
+        if self._error or (self._finished and self._final_problem):
             return "error"
         if self._finished:
             return "finished"
@@ -280,7 +297,7 @@ class DashboardEngine:
         with self._lock:
             return {
                 "status": self.status(),
-                "error": self._error or (self._incomplete if self._finished else None),
+                "error": self._error or (self._final_problem if self._finished else None),
                 "mode": self.mode,
                 "source": self.source.name,
                 "duration": self.duration,

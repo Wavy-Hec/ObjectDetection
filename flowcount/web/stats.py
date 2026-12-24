@@ -1,7 +1,4 @@
-"""The numbers on the dashboard: counts, zones, the latest events and the chart.
-
-There are no threads or locks in this file.
-"""
+"""The numbers on the dashboard: counts, zones, the latest events and the chart."""
 
 from __future__ import annotations
 

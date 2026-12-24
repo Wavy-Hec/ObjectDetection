@@ -27,11 +27,13 @@ predictions with YOLO's new boxes so that they overlap as much as possible in to
 the idea of [SORT](https://arxiv.org/abs/1602.00763). As in
 [ByteTrack](https://arxiv.org/abs/2110.06864), it does this in two rounds: first with the
 boxes that have a high confidence, then with the others, which are often vehicles that are
-partly occluded. Only a box with a high confidence can start a new vehicle.
+partly hidden. Only a box with a high confidence can start a new vehicle.
 
 The predictions come from a small Kalman filter (`motion.py`). It estimates the position,
 size and speed of the box, and how uncertain that estimate is. Each new detection corrects
-it: a lot if it is uncertain, a little if not.
+it: a lot if it is uncertain, a little if not. For that, the filter has to know how exact YOLO is.
+On the [labeled recordings](benchmarks.md#on-labeled-traffic), the middle of a detected box is
+usually off by 3 to 4% of its size. The filter uses 3%.
 
 Several things could give one vehicle two numbers, and so two counts:
 
@@ -46,7 +48,7 @@ Several things could give one vehicle two numbers, and so two counts:
   one lies inside the box around both, and is taken for a part of it.
 - It is so fast that its box doesn't overlap the last one. After one detection there is no
   speed to predict with, so both boxes are made larger for the next match.
-- It is occluded for a moment. Just before that, its box gets narrower. From the moment it is
+- It is hidden for a moment. Just before that, its box gets narrower. From the moment it is
   out of sight, the tracker expects it to keep its size and speed.
 
 What the tracker can't do:
@@ -91,12 +93,12 @@ direction at the end (`learning.py`):
 
 1. It puts a line at 200 to 400 places on these paths, at right angles to the way the vehicles
    there drive.
-2. Every vehicle that crosses the line in that direction is a plus, every other crossing a minus.
+2. Every crossing in that direction is a plus, and every crossing in the other direction a minus.
    The line is cut to the part where the sum is highest.
-3. The line with the highest sum wins. If several have the same, it is the one where the vehicles
-   were followed longest before and after it.
-4. The second line is found in the same way, but for traffic in the other direction, and vehicles
-   that cross the first line are a minus.
+3. The line that most vehicles cross wins, less one for each crossing in the other direction. If
+   several are equal, it is the one where the vehicles were followed longest before and after it.
+4. The second line is found in the same way, but for traffic in the other direction. Vehicles that
+   already cross the first line don't count for it.
 
 So there is no rule for what a good place looks like. Where YOLO finds vehicles late or the
 tracker loses them, fewer paths cross. Where a line reaches into the other side of the road, some
@@ -141,7 +143,8 @@ When three or more vehicles stand still, that is a queue. It gets one `congestio
 not one for each vehicle.
 
 When an alert is over, there is another event with `_clear` at the end of its name, such as
-`stalled_clear`. It says how long it lasted. Only a wrong-way driver has no such end.
+`stalled_clear`. It says how long it lasted. A wrong-way driver has no such end, and neither has
+an alert that is still on when the video ends.
 
 When something drives past in front of a parked vehicle, its box can jump for a moment, or its
 number goes to the vehicle that drives past. So a stalled vehicle is remembered by its place
@@ -150,8 +153,8 @@ in that place for 10 seconds.
 
 With `--alert-webhook`, alerts are sent to a web address as JSON (`analytics/webhook.py`).
 This happens on a thread of its own, so a slow server doesn't hold up the counting. If the
-server doesn't answer, FlowCount tries twice more. A redirect counts as a failure, because
-Python would follow it without the alert.
+server doesn't answer, FlowCount tries twice more, and then drops the alert. A redirect counts as
+a failure, because Python would follow it without the alert.
 
 ## Which lines are used
 
@@ -195,7 +198,12 @@ Every picture is compared with the first one and not with the one before, becaus
 would add up. A new picture is remembered only after a knock, or when the light has changed so much
 that the old one is hardly found any more.
 
-It can't help when the camera was moved while FlowCount wasn't running, or when it zooms.
+A homography describes exactly how the picture changes when a camera turns, however near or far
+things are. If the camera is also pushed to the side, it is only exact for the road, but that is
+where the lines are.
+
+The picture gets a little softer, because it is moved by fractions of a pixel. And it can't help when
+the camera was moved while FlowCount wasn't running, or when it zooms.
 
 ## Time
 

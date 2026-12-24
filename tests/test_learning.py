@@ -17,7 +17,7 @@ def drive(analyzer, paths, label="car"):
     frame = 0
     for number, path in enumerate(paths):
         xs, ys = np.array(path, dtype=float).T
-        for at in np.linspace(0, len(path) - 1, 40):
+        for at in np.linspace(0, len(path) - 1, max(40, 10 * len(path))):
             x, y = np.interp(at, range(len(path)), xs), np.interp(at, range(len(path)), ys)
             box = [x - 15, y - 15, x + 15, y + 15]
             analyzer.update(FrameContext([track(number, box, label)], frame, frame / 25, ROAD))
@@ -72,6 +72,14 @@ def test_curve_gets_one_line(tmp_path):
     assert len(lines_for([curve] * 8, tmp_path)) == 1
 
 
+def test_vehicles_that_turn_around():
+    """They count at both lines, and don't drive the wrong way at either."""
+    around = [(100, 0), (100, 360), (400, 360), (400, 0)]
+    learner = LayoutLearner()
+    drive(learner, [down(100)] * 6 + [up(400)] * 6 + [around] * 3)
+    assert [(line.ins, line.outs) for line in learner.propose()] == [(9, 0), (9, 0)]
+
+
 def test_new_number_behind_a_pole(tmp_path):
     assert len(lines_for([down(100, 0, 180), down(100, 220, 400)] * 8, tmp_path)) == 1
 
@@ -91,6 +99,7 @@ def test_line_ends_at_the_edge_of_the_picture(tmp_path):
     [
         ([], "car"),
         ([down(100)] * 4, "car"),  # too few
+        ([[(100, 100), (300, 100), (300, 300), (100, 300)] * 9], "car"),  # one, going in circles
         ([[(100, 100), (108, 100), (100, 100)]] * 9, "car"),  # parked
         ([down(100)] * 9, "person"),
     ],

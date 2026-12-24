@@ -26,7 +26,7 @@ from .boxes import iou
 
 logger = logging.getLogger(__name__)
 
-# torch and ultralytics are imported in ObjectDetector.load(), because that takes seconds and
+# torch and ultralytics are only imported when a model is loaded, because that takes seconds and
 # the sample clip works without them.
 
 _COCO = (
@@ -45,45 +45,6 @@ COCO_CLASSES: set[str] = set(_COCO.split(", "))
 # YOLO-World can find one object under several names. Boxes that overlap by more than this
 # are one object.
 WORLD_IOU = 0.5
-
-# How the name of a model ends: as published, or after an export. OpenVINO makes a folder.
-_ENDING = r"(\.pt|\.onnx|\.engine|_openvino_model/?)"
-
-
-@dataclass(eq=False)
-class Detection:
-    """One object YOLO found in one frame."""
-
-    bbox: list[float]  # [x1, y1, x2, y2] in pixels
-    class_label: str
-    confidence: float  # 0 to 1
-    class_id: int = -1
-    mask: np.ndarray | None = None  # its exact shape, with --segmentation
-
-
-def is_official(model_name: str) -> bool:
-    """True for a model published by Ultralytics, such as yolo11n.pt, or an export of one.
-
-    These know exactly the COCO classes.
-    """
-    return bool(re.fullmatch(rf"yolov?\d+[a-z]?u?(-seg)?{_ENDING}", Path(model_name).name.lower()))
-
-
-def keep_most_confident(detections: list[Detection]) -> list[Detection]:
-    """Of boxes that overlap by more than WORLD_IOU, keep the most confident, of any class."""
-    kept: list[Detection] = []
-    for det in sorted(detections, key=lambda d: -d.confidence):
-        if all(iou(det.bbox, other.bbox) <= WORLD_IOU for other in kept):
-            kept.append(det)
-    return kept
-
-
-def _half_precision() -> dict:
-    """The option for half precision. Newer versions of ultralytics renamed half to quantize."""
-    from ultralytics.cfg import DEFAULT_CFG_DICT
-
-    return {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
-
 
 # YOLO-World reads its class names as text. Words that can mean several things are sent as a
 # longer description.
@@ -118,6 +79,43 @@ WORLD_CLASS_PROMPTS = {
     "mug": "coffee mug",
 }
 
+# How the name of a model ends: as published, or after an export. OpenVINO makes a folder.
+_ENDING = r"(\.pt|\.onnx|\.engine|_openvino_model/?)"
+
+
+@dataclass(eq=False)
+class Detection:
+    """One object YOLO found in one frame."""
+
+    bbox: list[float]  # [x1, y1, x2, y2] in pixels
+    class_label: str
+    confidence: float  # 0 to 1
+    mask: np.ndarray | None = None  # its exact shape, with --segmentation
+
+
+def is_official(model_name: str) -> bool:
+    """True for a model published by Ultralytics, such as yolo11n.pt, or an export of one.
+
+    These know exactly the COCO classes.
+    """
+    return bool(re.fullmatch(rf"yolov?\d+[a-z]?u?(-seg)?{_ENDING}", Path(model_name).name.lower()))
+
+
+def keep_most_confident(detections: list[Detection]) -> list[Detection]:
+    """Of boxes that overlap by more than WORLD_IOU, keep the most confident, of any class."""
+    kept: list[Detection] = []
+    for det in sorted(detections, key=lambda d: -d.confidence):
+        if all(iou(det.bbox, other.bbox) <= WORLD_IOU for other in kept):
+            kept.append(det)
+    return kept
+
+
+def _half_precision() -> dict:
+    """The option for half precision. Newer versions of ultralytics renamed half to quantize."""
+    from ultralytics.cfg import DEFAULT_CFG_DICT
+
+    return {"quantize": 16} if "quantize" in DEFAULT_CFG_DICT else {"half": True}
+
 
 class ObjectDetector:
     """YOLO. The model is loaded by ``load()``, or else on the first frame."""
@@ -125,7 +123,7 @@ class ObjectDetector:
     DEFAULT_WORLD_MODEL = "yolov8x-worldv2.pt"
 
     # The lowest confidence used with YOLO-World.
-    DEFAULT_WORLD_CONFIDENCE = 0.35
+    LOWEST_WORLD_CONFIDENCE = 0.35
 
     def __init__(
         self,
@@ -146,7 +144,7 @@ class ObjectDetector:
                 model you trained, or an exported one. Official models are
                 downloaded on first use.
             conf_threshold: Drop boxes with a lower confidence than this. For
-                YOLO-World it is at least DEFAULT_WORLD_CONFIDENCE.
+                YOLO-World it is at least LOWEST_WORLD_CONFIDENCE.
             img_size: Frames are shrunk to this size for YOLO. A larger size finds
                 smaller vehicles but is slower. Most exports have one fixed size.
             use_segmentation: Also find the exact shape of each object (not with
@@ -176,8 +174,8 @@ class ObjectDetector:
             self.is_world_model = True
 
         self.conf_threshold = conf_threshold
-        if self.is_world_model and conf_threshold < self.DEFAULT_WORLD_CONFIDENCE:
-            self.conf_threshold = self.DEFAULT_WORLD_CONFIDENCE
+        if self.is_world_model and conf_threshold < self.LOWEST_WORLD_CONFIDENCE:
+            self.conf_threshold = self.LOWEST_WORLD_CONFIDENCE
             logger.info("Confidence raised to %s for YOLO-World", self.conf_threshold)
 
         if use_segmentation and self.is_world_model:
@@ -209,6 +207,10 @@ class ObjectDetector:
             model = YOLO(self.model_name)
         except FileNotFoundError:
             raise ValueError(f"no such model: {self.model_name}") from None
+        except TypeError as problem:  # an interrupted download, for example
+            raise ValueError(
+                f"{self.model_name} is damaged. If YOLO downloaded it, delete it and try again"
+            ) from problem
         # YOLO opens an exported model later. Until then, model.model is only its path.
         is_exported = isinstance(model.model, str | Path)
 
@@ -311,5 +313,5 @@ class ObjectDetector:
             name = result.names[int(class_id)]
             label = self._label_of_prompt.get(name, name).lower()  # some models say "Car"
             mask = masks[i] if masks is not None else None
-            detections.append(Detection([x1, y1, x2, y2], label, confidence, int(class_id), mask))
+            detections.append(Detection([x1, y1, x2, y2], label, confidence, mask))
         return keep_most_confident(detections) if self.is_world_model else detections

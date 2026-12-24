@@ -2,8 +2,8 @@
 
 ## 0.6.0 - 2026-12-24
 
-FlowCount can now also tell you when something is wrong. This comes from the `safety-guard`
-branch. It was tested on real footage, and rewritten where that was needed.
+FlowCount can now also tell you when something is wrong: a vehicle that has stopped, a person on
+the road, or a queue.
 
 ### New
 
@@ -16,19 +16,23 @@ branch. It was tested on real footage, and rewritten where that was needed.
 - Models that YOLO has exported work: OpenVINO, ONNX and TensorRT. With OpenVINO, YOLO11n needs
   less than half the time on an Intel processor. TensorRT hasn't been tested.
 - Notes and a Dockerfile for the NVIDIA Jetson. Nobody has tried them on one yet.
+- `scripts/evaluate.py` measures the counts on labeled traffic, also with one of FlowCount's rules
+  switched off or with another number.
 - `--version`, and `python -m flowcount`.
 
 ### Changed
 
 - The dashboard and the boxes in the video look simpler, and the editor has fields for all
   three alerts.
-- If YOLO fails on a frame of a video, the dashboard skips that frame and says that the counts
-  are incomplete. It used to wait there.
+- If YOLO fails on a frame of a video, the dashboard skips that frame and says at the end that the
+  counts are incomplete. It used to wait there.
 - The README is shorter. The long examples, Docker and troubleshooting have pages of their own
   in `docs`, and `docs/rules.md` lists every built-in number and rule.
 - `main.py` is gone. Use `flowcount` or `python -m flowcount`.
 - A wrong model name gives "no such model". `device` in `config.yaml` has to be `auto`, `cpu` or
   `cuda`, and can't be empty any more.
+- In Python, `class_id` is gone from `Detection` and `Track`, and `classes` from
+  `LineCrossingCounter` and `Zone`. Nothing used them.
 
 ## 0.5.0 - 2026-12-24
 

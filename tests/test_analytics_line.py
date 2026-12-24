@@ -37,13 +37,6 @@ def test_wrong_way():
     assert kinds(events) == ["line_cross", "line_cross", "wrong_way"]
 
 
-def test_class_filter():
-    counter = line_at_100(classes={"person"})
-    above, below = [40, 40, 60, 60], [40, 140, 60, 160]
-    watch(counter, [[track(1, box, "car"), track(2, box, "person")] for box in (above, below)])
-    assert counter.counts["in"] == {"person": 1}
-
-
 @pytest.mark.parametrize(
     ("ys", "counts"),
     [

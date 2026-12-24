@@ -35,11 +35,11 @@ SQUARE = 31
 # away is on something that moves by itself, such as a car or a tree.
 POINT_ERROR = 1.0
 
-# The points that agree have to be in this many of the 40 parts. In tests with known movements,
-# all 220 results of this kind were right, and most of the others were wrong.
+# The points that agree have to be in this many of the 40 parts. With fewer, the answer is often
+# wrong.
 MIN_PARTS = 10
 
-# What lasts for this many frames is no gust of wind and no passing truck. That is 10 seconds
+# Frames until a change counts as lasting, and not as wind or a passing truck. That is 10 seconds
 # at 30 frames a second.
 LASTING = 300
 
@@ -89,11 +89,15 @@ class Stabilizer:
         scale = min(1.0, LOOK_WIDTH / width)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        if self._old is None or self._old.shape != gray.shape:
+        if (
+            self._old is None
+            or self._old.shape != gray.shape
+            or len(self._points) < MIN_PARTS  # it was a black picture, for example
+        ):
             self._remember(gray)
             return frame
 
-        found = self._compare(gray)
+        found = self._compare(self._old, gray)
         if found is not None:
             self.moved = found @ self._old_moved
         self._watch(gray, found is not None)
@@ -110,16 +114,14 @@ class Stabilizer:
         self._points = pick_points(gray)
         self._misses, self._was_found, self._frames_away = 0, False, 0
 
-    def _compare(self, gray: np.ndarray) -> np.ndarray | None:
+    def _compare(self, old: np.ndarray, gray: np.ndarray) -> np.ndarray | None:
         """The homography from the old picture to this one, or None if it can't be told."""
-        if self._old is None or len(self._points) < MIN_PARTS:
-            return None
         last = self.moved @ np.linalg.inv(self._old_moved)
         start = cv2.perspectiveTransform(self._points[:, None], last)[:, 0]
-        there, _ = follow(self._points, self._old, gray, start)
+        there, _ = follow(self._points, old, gray, start)
         # Follow them back, too. A point that was mixed up with another one doesn't come back to
         # where it began.
-        back, is_found = follow(there, gray, self._old, self._points)
+        back, is_found = follow(there, gray, old, self._points)
         good = is_found & (np.abs(back - self._points).max(axis=1) < POINT_ERROR)
         if good.sum() < MIN_PARTS:
             return None

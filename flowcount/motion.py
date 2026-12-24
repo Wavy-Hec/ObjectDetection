@@ -21,7 +21,8 @@ from collections.abc import Sequence
 import numpy as np
 
 # All as a fraction of the box's own size, so that near and far vehicles, and small and large
-# videos, are treated the same. Chosen by hand.
+# videos, are treated the same. The first one was measured on labeled traffic, the others were
+# chosen by hand. docs/benchmarks.md shows what happens with half or twice their values.
 DETECTION_ERROR = 0.03  # how far off a detected box usually is
 SPEED_CHANGE = 0.02  # how much a speed usually changes in one frame
 UNKNOWN_SPEED = 0.5  # how fast something may be that was detected only once, per frame

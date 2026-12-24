@@ -78,6 +78,10 @@ class Analyzer(ABC):
         """Called once at the end. Returns the last events."""
         return []
 
+    def remove(self) -> list[Event]:
+        """Called instead if the dashboard takes it out while the counting goes on."""
+        return self.finish()
+
     def report(self) -> str:
         """Text for the summary at the end. Can be empty."""
         return ""

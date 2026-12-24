@@ -26,7 +26,7 @@ class BikeWithRider(Detection):
         left, top, right, bottom = person.bbox
         around_both = [min(x1, left), min(y1, top), max(x2, right), max(y2, bottom)]
         confidence = max(bike.confidence, person.confidence)
-        super().__init__(around_both, bike.class_label, confidence, bike.class_id)
+        super().__init__(around_both, bike.class_label, confidence)
 
 
 def is_on(person: Detection, bike: Detection) -> bool:

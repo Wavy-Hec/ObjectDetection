@@ -36,11 +36,11 @@ from .options import (
     add_webhook_argument,
     build_detector,
     build_tracker,
+    check_outputs,
     ended_early,
-    is_same_file,
+    measure_detect_every,
     open_exporters,
     open_source,
-    pick_detect_every,
     resolve_config,
     usual_layout,
 )
@@ -88,7 +88,7 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         default=[],
         metavar="X1,Y1,X2,Y2",
         help="count what crosses this line, in pixels or percent, for example 0,50%%,100%%,50%%. "
-        "'in' is to the right, seen from the first point towards the second. Can be repeated",
+        "'in' is to the right, seen from the first point toward the second. Can be repeated",
     )
     group.add_argument(
         "--expect-direction",
@@ -223,9 +223,9 @@ def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
 
 def check_options(args: argparse.Namespace, layout: Layout, output: str | None) -> None:
     """Raise ValueError if the options can't work with this video and layout."""
-    for path in (output, args.export_csv, args.export_db, args.heatmap, args.strip):
-        if path and is_same_file(path, args.input):
-            raise ValueError(f"{path} is the input video itself, and would be overwritten")
+    learned = picture_of(args.learn_layout) if args.learn_layout else None
+    outputs = (output, args.export_csv, args.export_db, args.heatmap, args.strip, learned)
+    check_outputs(args.input, outputs)
     if output and not output.lower().endswith((".mp4", ".avi", ".mkv", ".mov")):
         raise ValueError(f"cannot write video to {output} (use a name ending in .mp4)")
     for path in (args.heatmap, args.strip):
@@ -236,8 +236,8 @@ def check_options(args: argparse.Namespace, layout: Layout, output: str | None) 
             raise ValueError(
                 f"cannot write a layout to {args.learn_layout} (use a name ending in .yaml)"
             )
-        for file in (Path(args.learn_layout), picture_of(args.learn_layout)):
-            if file.exists():
+        for file in (Path(args.learn_layout), learned):
+            if file and file.exists():
                 raise ValueError(f"{file} exists already. Choose another name for --learn-layout")
     if not (layout.lines or layout.zones):
         raise ValueError("nothing to count: the layout has no lines and no zones")
@@ -261,7 +261,7 @@ def choose_detect_every(args: argparse.Namespace, detector, source: VideoSource)
     if args.live and source.is_live:
         ok, frame = source.read()
         if ok:
-            return pick_detect_every(detector, frame, source.fps)
+            return measure_detect_every(detector, frame, source.fps)
     return 1
 
 

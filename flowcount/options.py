@@ -12,6 +12,7 @@ import math
 import os
 import re
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from . import __version__, sample
@@ -179,8 +180,14 @@ def resolve_config(args: argparse.Namespace) -> AppConfig:
     return config
 
 
-def is_same_file(path: str, other: str) -> bool:
-    return os.path.exists(path) and os.path.exists(other) and os.path.samefile(path, other)
+def check_outputs(source: str, outputs: Iterable[str | Path | None]) -> None:
+    """Raise ValueError if a file would overwrite the input video or another one."""
+    paths = [path for path in outputs if path]
+    for path in paths:
+        if os.path.exists(path) and os.path.exists(source) and os.path.samefile(path, source):
+            raise ValueError(f"{path} is the input video itself, and would be overwritten")
+    if len({os.path.abspath(path) for path in paths}) < len(paths):
+        raise ValueError("two of the files to save have the same name")
 
 
 def is_sample(args: argparse.Namespace) -> bool:
@@ -311,7 +318,7 @@ def ended_early(source: VideoSource) -> str | None:
     return f"{source.name} ended after {ended} of {whole}; it may be damaged"
 
 
-def pick_detect_every(detector, frame, fps: float) -> int:
+def measure_detect_every(detector, frame, fps: float) -> int:
     """Return N so that YOLO keeps up with a live camera if it runs on every Nth frame."""
     detector.detect(frame)  # the first run is slower, so don't time it
     start = time.perf_counter()

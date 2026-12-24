@@ -6,7 +6,7 @@ is about where it touches the road.
 A visit goes on when the box jitters across the edge, when the vehicle is hidden for a
 moment, and when the tracker gives it a new track id. docs/DESIGN.md has the exact rules.
 
-Times come from ``FrameContext.timestamp``: video time for files, clock time for cameras.
+The events carry ``FrameContext.timestamp``: video time for files, clock time for cameras.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from ..boxes import SAME_PLACE, is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
 from .stalls import StallWatch
-from .visits import Visit
+from .visits import Moment, Stopwatch, Visit
 
 # How far outside the edge a vehicle has to be to have left, as a fraction of the shorter
 # side of its box. Boxes jitter, so a vehicle on the edge would go in and out without it.
@@ -39,7 +39,6 @@ class Zone(Analyzer):
         dwell_alert_s: float | None = None,
         stalled_alert_s: float | None = None,
         intrusion_alert_s: float | None = None,
-        classes: set[str] | None = None,
         grace_frames: int = 30,
     ):
         """
@@ -49,7 +48,6 @@ class Zone(Analyzer):
             dwell_alert_s: Report anything that stays this many seconds.
             stalled_alert_s: Report a vehicle that stands still for this many seconds.
             intrusion_alert_s: Report a person who is inside for this many seconds.
-            classes: Watch only these class labels (None = all).
             grace_frames: Keep a visit open at least this long while the vehicle
                 can't be seen. One that was standing may be hidden for longer.
         """
@@ -60,13 +58,13 @@ class Zone(Analyzer):
         self.dwell_alert_s = dwell_alert_s
         self.stalled_alert_s = stalled_alert_s
         self.intrusion_alert_s = intrusion_alert_s
-        self.classes = classes
         self.grace_frames = grace_frames
         self.visits = 0
         self.longest_visit_s = 0.0
         self._outline = np.array(polygon, dtype=np.float32).reshape(-1, 1, 2)
         self._open: list[Visit] = []
         self._stalls = StallWatch()
+        self._stopwatch = Stopwatch()
         self._first_boxes: dict[int, list[float]] = {}  # track id -> its box when it appeared
 
     @property
@@ -88,17 +86,19 @@ class Zone(Analyzer):
         return self._stalls.alert or ("dwell" if "dwell" in reported else None)
 
     def update(self, ctx: FrameContext) -> list[Event]:
+        now = self._stopwatch.read(ctx)
         self._first_boxes = {t.id: self._first_boxes.get(t.id, t.bbox) for t in ctx.tracks}
         events: list[Event] = []
         for track in ctx.tracks:
-            if not self.classes or track.class_label in self.classes:
-                events += self._follow(track, ctx)
+            events += self._follow(track, ctx, now)
         events += self._check_stays()
-        if self.stalled_alert_s is not None:
-            events += self._stalls.update(self.name, self.stalled_alert_s, self._open, ctx)
-        return events + self._close_lost(ctx)
+        if self.stalled_alert_s is None:
+            events += self._stalls.end_all()
+        else:
+            events += self._stalls.update(self.name, self.stalled_alert_s, self._open, now)
+        return events + self._close_lost(now)
 
-    def _follow(self, track, ctx: FrameContext) -> list[Event]:
+    def _follow(self, track, ctx: FrameContext, now: Moment) -> list[Event]:
         """Open, continue or close the visit that a track belongs to."""
         events = []
         visit = next((v for v in self._open if track.id in v.track_ids), None)
@@ -107,13 +107,13 @@ class Zone(Analyzer):
                 return []  # outside, or only predicted to be inside
             visit = self._find_by_place(track, ctx)
         if visit is None:
-            visit = Visit.start(track, ctx)
+            visit = Visit.start(track, now)
             self._open.append(visit)
             self.visits += 1
             events.append(self._event("zone_enter", visit))
 
         has_left = self._has_left(track, visit)
-        visit.update(track, ctx)
+        visit.update(track, now)
         if has_left:
             del visit.track_ids[track.id]
             # If YOLO drew two boxes on this vehicle, the other one may still be inside.
@@ -148,7 +148,8 @@ class Zone(Analyzer):
         candidates = [
             visit
             for visit in self._open
-            if visit.first_frame < ctx.frame_index and (visit.class_label == "person") == is_person
+            if visit.first.frame_index < ctx.frame_index
+            and (visit.class_label == "person") == is_person
         ]
         best = max(candidates, key=lambda visit: visit.overlap(first_box), default=None)
         if best is None:
@@ -161,25 +162,31 @@ class Zone(Analyzer):
         return best if best.overlap(first_box) >= needed else None
 
     def _check_stays(self) -> list[Event]:
-        """The ``dwell`` and ``intrusion`` alerts, once per visit."""
+        """The ``dwell`` and ``intrusion`` alerts, once per visit.
+
+        An alert that is switched off in the dashboard ends.
+        """
         events = []
         for visit in self._open:
             limits = {"dwell": self.dwell_alert_s}
             if visit.class_label == "person":
                 limits["intrusion"] = self.intrusion_alert_s
             for alert, seconds in limits.items():
+                if seconds is None and alert in visit.alerts:
+                    visit.alerts.remove(alert)
+                    events.append(self._event(f"{alert}_clear", visit))
                 if seconds is not None and visit.stay >= seconds and alert not in visit.alerts:
                     visit.alerts.add(alert)
                     events.append(self._event(alert, visit))
         return events
 
-    def _close_lost(self, ctx: FrameContext) -> list[Event]:
+    def _close_lost(self, now: Moment) -> list[Event]:
         """Close the visits of vehicles that haven't been seen for too long."""
         lost = [
             visit
             for visit in self._open
-            if ctx.frame_index - visit.last_frame > self.grace_frames
-            and ctx.timestamp - visit.last_seen > visit.max_hidden_s
+            if now.frame_index - visit.last.frame_index > self.grace_frames
+            and now.seconds - visit.last.seconds > visit.max_hidden_s
         ]
         return [event for visit in lost for event in self._leave(visit)]
 
@@ -197,13 +204,19 @@ class Zone(Analyzer):
         """Close all open visits at the end of the video."""
         return [self._close(visit) for visit in list(self._open)]
 
+    def remove(self) -> list[Event]:
+        """Close all visits and end the alerts, because nobody watches this zone any more."""
+        ended = self._stalls.end_all()
+        return ended + [event for visit in list(self._open) for event in self._leave(visit)]
+
     def _event(self, kind: str, visit: Visit) -> Event:
         """An event with the time when the vehicle was last seen."""
         data: dict = {"zone": self.name}
         if kind != "zone_enter":
             data["dwell_s"] = round(visit.stay, 2)
+        last = visit.last
         return Event(
-            kind, visit.track_id, visit.class_label, visit.last_frame, visit.last_seen, data
+            kind, visit.track_id, visit.class_label, last.frame_index, last.timestamp, data
         )
 
     def report(self) -> str:
