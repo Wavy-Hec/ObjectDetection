@@ -1,209 +1,156 @@
-#!/usr/bin/env python3
-"""FlowCount benchmark harness.
+"""Measures how long each part takes.
 
-Mode A (default, zero ML deps): pushes the synthetic traffic scene through the
-real Pipeline and measures end-to-end FPS for several configurations. The
-synthetic "detector" is nearly free, so mode A quantifies the tracking +
-analytics + annotation overhead — the floor everything else sits on.
+    python scripts/bench.py                                      # everything but YOLO
+    python scripts/bench.py --input sample --model yolo11n.pt yolo11s.pt
 
-Mode B (--model / --models): benchmarks real YOLO inference (requires the
-[yolo] extra). Sweeps model x image size x detect-every and reports mean
-detector latency plus end-to-end pipeline FPS. Run it on your inference
-machine:
-
-    python scripts/bench.py --models yolo11n.pt yolo11s.pt \
-        --imgsz 640 416 --detect-every 1 2 4 --input traffic.mp4
-
-Results print as a Markdown table; --out also writes them to a file.
+Prints Markdown tables, ready for docs/benchmarks.md.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import platform
-import sys
 import time
-from pathlib import Path
+from collections.abc import Callable
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import cv2
+import numpy as np
 
-from flowcount.analytics import AnalyticsManager, LineCrossingCounter  # noqa: E402
-from flowcount.pipeline import Pipeline  # noqa: E402
-from flowcount.synthetic import HEIGHT, WIDTH, SyntheticTrafficDetector  # noqa: E402
-from flowcount.tracker import Tracker  # noqa: E402
-
-
-class TimedDetector:
-    """Wraps any detector and accumulates time spent inside detect()."""
-
-    def __init__(self, inner):
-        self.inner = inner
-        self.total = 0.0
-        self.calls = 0
-
-    def detect(self, frame):
-        t0 = time.perf_counter()
-        out = self.inner.detect(frame)
-        self.total += time.perf_counter() - t0
-        self.calls += 1
-        return out
-
-    @property
-    def mean_ms(self) -> float:
-        return (self.total / self.calls * 1000.0) if self.calls else 0.0
+from flowcount.analytics import (
+    AnalyticsManager,
+    FrameContext,
+    HeatmapAccumulator,
+    LineCrossingCounter,
+    Zone,
+)
+from flowcount.detector import Detection, ObjectDetector
+from flowcount.options import is_sample
+from flowcount.pipeline import Pipeline
+from flowcount.presets import PRESETS
+from flowcount.sample import VIDEO
+from flowcount.tracker import Tracker
+from flowcount.visualization import Canvas
 
 
-def hardware_line() -> str:
-    cpu = platform.processor() or platform.machine()
-    line = f"{cpu}, Python {platform.python_version()}"
-    try:
+def milliseconds(work: Callable, inputs: list) -> float:
+    """Typical (median) time of ``work`` over the inputs, ignoring the first few."""
+    times = []
+    for item in inputs:
+        start = time.perf_counter()
+        work(item)
+        times.append(time.perf_counter() - start)
+    return float(np.median(times[len(times) // 10 :])) * 1000
+
+
+def made_up_traffic(vehicles: int, frames: int, width: int, height: int) -> list[list[Detection]]:
+    """Boxes that move at a steady speed and shake by a pixel, like those of a real detector."""
+    rng = np.random.default_rng(0)
+    size = np.array([width, height]) / 14
+    place = rng.uniform([0, 0], [width, height], (vehicles, 2))
+    speed = rng.normal(0, width / 400, (vehicles, 2))
+    traffic = []
+    for _ in range(frames):
+        place = (place + speed) % [width, height]
+        corner = place + rng.normal(0, 1, place.shape)
+        traffic.append(
+            [Detection([*p, *(p + size)], "car", 0.8) for p in corner]  # x1, y1, x2, y2
+        )
+    return traffic
+
+
+def time_the_parts(vehicles: int, width: int, height: int, frames: int = 200) -> dict[str, float]:
+    traffic = made_up_traffic(vehicles, frames, width, height)
+    tracker = Tracker()
+    times = {"Following vehicles": milliseconds(tracker.update, traffic)}
+
+    tracker, contexts = Tracker(), []
+    picture = np.full((height, width, 3), 90, dtype=np.uint8)
+    for i, detections in enumerate(traffic, 1):
+        contexts.append(FrameContext(tracker.update(detections), i, i / 25, frame=picture))
+    line = LineCrossingCounter((0, height / 2), (width, height / 2))
+    box = [(0, 0), (width / 2, 0), (width / 2, height / 2), (0, height / 2)]
+    counters = AnalyticsManager([line, Zone(box)])
+    times["Counting (a line and a zone)"] = milliseconds(counters.update, contexts)
+    times["Adding to the heatmap"] = milliseconds(HeatmapAccumulator().update, contexts)
+
+    def draw(ctx: FrameContext) -> None:
+        canvas = Canvas(picture.copy())
+        canvas.boxes(ctx.tracks)
+        counters.draw(canvas)
+        canvas.names(ctx.tracks)
+
+    times[f"Drawing, at {width}x{height}"] = milliseconds(draw, contexts)
+    return times
+
+
+def table_without_yolo() -> str:
+    small, crowd = time_the_parts(10, 1280, 720), time_the_parts(40, 1280, 720)
+    rows = [(part, small[part], crowd[part]) for part in small]
+    big, big_crowd = time_the_parts(10, 1920, 1080), time_the_parts(40, 1920, 1080)
+    rows.append(("Drawing, at 1920x1080", list(big.values())[-1], list(big_crowd.values())[-1]))
+    lines = ["| Per frame | 10 vehicles | 40 vehicles |", "|---|---|---|"]
+    return "\n".join(lines + [f"| {part} | {a:.2f} ms | {b:.2f} ms |" for part, a, b in rows])
+
+
+def table_with_yolo(models: list[str], video: str, sizes: list[int], frames: int) -> str:
+    capture, pictures = cv2.VideoCapture(video), []
+    while len(pictures) < frames and (read := capture.read())[0]:
+        pictures.append(read[1])
+    if not pictures:
+        raise SystemExit(f"cannot read {video}")
+    height, width = pictures[0].shape[:2]
+    lines = [
+        "| Model | Picture size | YOLO alone | Every frame | Every 2nd | Every 3rd |",
+        "|---|---|---|---|---|---|",
+    ]
+    for model in models:
+        for size in sizes:
+            detector = ObjectDetector(model, img_size=size, target_classes=set(PRESETS["traffic"]))
+            detector.load()
+            detector.detect(pictures[0])  # the first call is always slow
+            row = f"| {os.path.basename(model)} | {size} "
+            row += f"| {milliseconds(detector.detect, pictures):.0f} ms "
+            for every in (1, 2, 3):
+                line = LineCrossingCounter((0, height / 2), (width, height / 2))
+                pipeline = Pipeline(
+                    detector,
+                    Tracker(),
+                    analytics_manager=AnalyticsManager([line]),
+                    detect_every=every,
+                )
+                start = time.perf_counter()
+                for picture in pictures:
+                    pipeline.process_frame(picture)
+                row += f"| {len(pictures) / (time.perf_counter() - start):.0f} fps "
+            lines.append(row + "|")
+    return "\n".join(lines)
+
+
+def hardware(with_yolo: bool) -> str:
+    text = f"{platform.processor() or platform.machine()}, {os.cpu_count()} cores"
+    if with_yolo:
         import torch
 
         if torch.cuda.is_available():
-            line += f", GPU: {torch.cuda.get_device_name(0)}"
-        else:
-            line += ", CPU only"
-    except ImportError:
-        line += ", CPU only"
-    return line
+            text += f", {torch.cuda.get_device_name(0)}"
+    return f"{text}, Python {platform.python_version()}"
 
 
-def bench_config(
-    detector, frame_iter, n_frames: int, *, detect_every: int, annotate: bool, analytics: bool
-) -> dict:
-    timed = TimedDetector(detector)
-    manager = None
-    if analytics:
-        line = LineCrossingCounter((WIDTH // 2, HEIGHT - 20), (WIDTH // 2, 55), name="bench")
-        manager = AnalyticsManager([line])
-    tracker = Tracker(min_hits=1, iou_threshold=0.2, max_age=10)
-    pipeline = Pipeline(
-        timed,
-        tracker,
-        show_speed=True,
-        show_trajectory=True,
-        draw_masks=False,
-        analytics_manager=manager,
-        detect_every=detect_every,
-    )
-
-    t0 = time.perf_counter()
-    for _ in range(n_frames):
-        pipeline.process_frame(next(frame_iter), annotate=annotate)
-    elapsed = time.perf_counter() - t0
-    return {
-        "fps": n_frames / elapsed,
-        "detect_ms": timed.mean_ms,
-        "detect_calls": timed.calls,
-    }
-
-
-def synthetic_frames():
-    det = SyntheticTrafficDetector(loop=True)
-
-    def gen():
-        while True:
-            frame = det.render_frame()
-            det.advance()
-            yield frame
-
-    return det, gen()
-
-
-def file_frames(path: str, max_cache: int = 120):
-    import cv2
-
-    cap = cv2.VideoCapture(path)
-    frames = []
-    while len(frames) < max_cache:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        frames.append(frame)
-    cap.release()
-    if not frames:
-        raise SystemExit(f"could not read frames from {path}")
-
-    def gen():
-        i = 0
-        while True:
-            yield frames[i % len(frames)]
-            i += 1
-
-    return gen()
-
-
-def mode_a(n_frames: int) -> list[str]:
-    rows = ["| Configuration | FPS |", "|---|---|"]
-    full = {"detect_every": 1, "annotate": True, "analytics": True}
-    configs = [
-        ("full pipeline (annotate + analytics)", full),
-        ("detect every 2nd frame", {**full, "detect_every": 2}),
-        ("detect every 4th frame", {**full, "detect_every": 4}),
-        ("no annotation", {**full, "annotate": False}),
-        ("no annotation, no analytics", {**full, "annotate": False, "analytics": False}),
-    ]
-    for label, kw in configs:
-        det, frames = synthetic_frames()
-        r = bench_config(det, frames, n_frames, **kw)
-        rows.append(f"| {label} | {r['fps']:.0f} |")
-    return rows
-
-
-def mode_b(
-    models: list[str], sizes: list[int], intervals: list[int], input_path: str | None, n_frames: int
-) -> list[str]:
-    from flowcount.detector import ObjectDetector
-
-    rows = ["| Model | imgsz | detect every | detect ms | pipeline FPS |", "|---|---|---|---|---|"]
-    for model in models:
-        for imgsz in sizes:
-            detector = ObjectDetector(
-                model_name=model,
-                conf_threshold=0.25,
-                img_size=imgsz,
-                target_classes={"car", "truck", "bus", "motorcycle", "bicycle", "person"},
-            )
-            for every in intervals:
-                if input_path:
-                    frames = file_frames(input_path)
-                else:
-                    _, frames = synthetic_frames()
-                r = bench_config(
-                    detector, frames, n_frames, detect_every=every, annotate=True, analytics=True
-                )
-                rows.append(
-                    f"| {model} | {imgsz} | 1/{every} | {r['detect_ms']:.1f} | {r['fps']:.1f} |"
-                )
-    return rows
-
-
-def main():
-    parser = argparse.ArgumentParser(description="Benchmark the FlowCount pipeline")
-    parser.add_argument("--frames", type=int, default=300, help="Frames per configuration")
-    parser.add_argument(
-        "--models",
-        nargs="+",
-        default=None,
-        help="YOLO models to sweep (enables mode B; needs ultralytics)",
-    )
-    parser.add_argument("--imgsz", nargs="+", type=int, default=[640])
-    parser.add_argument("--detect-every", nargs="+", type=int, default=[1, 2, 4])
-    parser.add_argument("--input", default=None, help="Video file for mode B frames")
-    parser.add_argument("--out", default=None, help="Also write the table to this file")
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Time every part of FlowCount.")
+    parser.add_argument("--input", help="a video to time YOLO on, or the word sample")
+    parser.add_argument("--model", nargs="+", default=["yolo11n.pt"], help="models to compare")
+    parser.add_argument("--imgsz", nargs="+", type=int, default=[640], help="sizes to compare")
+    parser.add_argument("--frames", type=int, default=100, help="how much of the video to use")
     args = parser.parse_args()
 
-    lines = [f"Hardware: {hardware_line()}", ""]
-    if args.models:
-        lines += mode_b(args.models, args.imgsz, args.detect_every, args.input, args.frames)
+    print(f"Measured on: {hardware(bool(args.input))}\n")
+    if args.input:
+        video = str(VIDEO) if is_sample(args) else args.input
+        print(table_with_yolo(args.model, video, args.imgsz, args.frames))
     else:
-        lines += mode_a(args.frames)
-
-    report = "\n".join(lines)
-    print(report)
-    if args.out:
-        Path(args.out).write_text(report + "\n")
-        print(f"\nwritten to {args.out}")
+        print(table_without_yolo())
 
 
 if __name__ == "__main__":

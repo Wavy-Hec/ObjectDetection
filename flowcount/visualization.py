@@ -1,239 +1,273 @@
+"""Everything FlowCount draws on the video.
+
+Each color has one meaning. White is a vehicle being followed, yellow a counting
+line and a vehicle it has just counted, blue a zone, and red an alert: somebody
+going the wrong way, or staying in a zone for too long.
 """
-Visualization utilities for drawing detections and tracks on frames.
-Supports all COCO classes and open-vocabulary YOLO-World classes with
-category-based color coding.
-"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Iterable, Mapping, Sequence
+from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw, ImageFont
 
 from .detector import Detection
 from .tracker import Track
 
-# Color palette for different track IDs (BGR format)
-COLORS = [
-    (255, 0, 0),  # Blue
-    (0, 255, 0),  # Green
-    (0, 0, 255),  # Red
-    (255, 255, 0),  # Cyan
-    (255, 0, 255),  # Magenta
-    (0, 255, 255),  # Yellow
-    (128, 0, 128),  # Purple
-    (255, 165, 0),  # Orange
-    (0, 128, 128),  # Teal
-    (128, 128, 0),  # Olive
-    (203, 192, 255),  # Pink
-    (42, 42, 165),  # Brown
-    (180, 105, 255),  # Hot Pink
-    (255, 191, 0),  # Deep Sky Blue
-    (50, 205, 50),  # Lime green
-    (230, 216, 173),  # Light Blue
-]
+# BGR, like every OpenCV color.
+WHITE = (240, 244, 245)
+YELLOW = (0, 205, 255)
+RED = (52, 48, 222)
+BLUE = (255, 178, 96)
+INK = (38, 33, 29)  # dark text, and the background of white text
 
-# Class-based colors (BGR) for common COCO categories + YOLO-World extras
-CLASS_COLORS = {
-    # --- People ---
-    "person": (0, 200, 0),  # Green
-    # --- Vehicles ---
-    "bicycle": (255, 144, 30),  # Dodger Blue
-    "car": (0, 0, 255),  # Red
-    "motorcycle": (0, 69, 255),  # Orange Red
-    "bus": (0, 50, 200),  # Dark Red
-    "truck": (50, 50, 180),  # Dark Red 2
-    "airplane": (200, 200, 50),  # Teal
-    "train": (100, 50, 50),  # Dark Blue
-    "boat": (200, 150, 50),  # Slate Blue
-    # --- Electronics ---
-    "cell phone": (255, 0, 255),  # Magenta
-    "laptop": (255, 255, 0),  # Cyan
-    "keyboard": (200, 200, 0),  # Cyan-ish
-    "mouse": (200, 150, 0),  # Teal-ish
-    "remote": (180, 0, 180),  # Purple
-    "tv": (128, 0, 128),  # Purple
-    # --- Kitchen / Food ---
-    "bottle": (0, 255, 255),  # Yellow
-    "cup": (0, 200, 200),  # Dark Yellow
-    "wine glass": (180, 130, 200),  # Mauve
-    "fork": (150, 150, 150),  # Grey
-    "knife": (50, 50, 255),  # Bright Red
-    "spoon": (160, 160, 160),  # Light Grey
-    "bowl": (100, 180, 220),  # Sandy
-    "banana": (0, 230, 255),  # Bright Yellow
-    "apple": (50, 50, 220),  # Apple Red
-    "sandwich": (80, 170, 220),  # Tan
-    "pizza": (30, 100, 230),  # Pizza Orange
-    "donut": (120, 100, 210),  # Donut Brown
-    "cake": (180, 150, 220),  # Cake Pink
-    # --- Furniture ---
-    "chair": (128, 128, 0),  # Olive
-    "couch": (100, 100, 0),  # Dark Olive
-    "dining table": (100, 80, 60),  # Slate
-    "bed": (140, 100, 120),  # Mauve
-    "toilet": (200, 200, 200),  # Light Grey
-    # --- Accessories ---
-    "backpack": (50, 150, 200),  # Sandy
-    "handbag": (100, 50, 200),  # Brown-ish
-    "umbrella": (200, 50, 100),  # Blue-ish
-    "tie": (220, 80, 180),  # Violet
-    "suitcase": (80, 80, 160),  # Brown
-    # --- Animals ---
-    "dog": (80, 200, 255),  # Gold
-    "cat": (255, 100, 80),  # Coral Blue
-    "bird": (180, 230, 100),  # Light Green
-    "horse": (60, 120, 180),  # Saddle Brown
-    # --- Misc COCO ---
-    "scissors": (80, 80, 255),  # Red
-    "book": (255, 200, 100),  # Light Blue
-    "clock": (200, 180, 60),  # Steel Blue
-    "vase": (160, 100, 200),  # Orchid
-    "toothbrush": (255, 220, 180),  # Light Cyan
-    "potted plant": (50, 180, 50),  # Forest Green
-    "teddy bear": (100, 160, 230),  # Sandy Brown
-    # --- YOLO-World custom / open-vocabulary ---
-    "pen": (255, 50, 50),  # Blue
-    "pencil": (240, 100, 50),  # Blue-ish
-    "marker": (200, 0, 200),  # Purple
-    "screwdriver": (0, 180, 255),  # Orange
-    "hammer": (50, 100, 180),  # Brown
-    "wrench": (100, 100, 200),  # Steel
-    "pliers": (80, 120, 200),  # Rust
-    "drill": (0, 150, 200),  # Dark Orange
-    "saw": (50, 50, 200),  # Dark Red
-    "tape": (200, 200, 50),  # Teal
-    "ruler": (150, 200, 100),  # Sage
-    "stapler": (100, 50, 150),  # Eggplant
-    "glasses": (200, 180, 150),  # Pale Blue
-    "watch": (180, 180, 0),  # Dark Cyan
-    "hat": (100, 150, 220),  # Tan
-    "glove": (200, 150, 100),  # Slate Blue
-    "shoe": (80, 60, 100),  # Dark Purple
-    "tool": (50, 130, 200),  # Bronze
-    "wire": (150, 150, 50),  # Dark Teal
-    "cable": (120, 120, 80),  # Olive Drab
-    "headphones": (200, 50, 200),  # Hot Pink
-    "wallet": (60, 80, 140),  # Sienna
-    "key": (170, 200, 50),  # Chartreuse
-    "badge": (50, 200, 200),  # Gold
-    "lanyard": (180, 60, 120),  # Rose
-    "mug": (100, 180, 180),  # Cadet Blue
-    "notebook": (220, 180, 120),  # Powder Blue
-}
+# Overpass, the open version of the typeface on US road signs (see fonts/OFL.txt).
+FONT_FILE = Path(__file__).resolve().parent / "fonts" / "Overpass.ttf"
+
+Point = Sequence[float]
+Box = tuple[int, int, int, int]  # x1, y1, x2, y2
 
 
-def get_color_for_track(track_id: int, class_label: str = None) -> tuple[int, int, int]:
+class Canvas:
+    """A frame to draw on.
+
+    All sizes below are for a 1280x720 picture. They grow with the frame, so a 4K
+    video is as readable as a webcam. A label never covers one that is already there,
+    so write the most important ones first.
     """
-    Get a consistent color for a track, preferring class-based colors.
 
-    Args:
-        track_id: The track ID
-        class_label: Object class name (optional)
+    def __init__(self, frame: np.ndarray):
+        self.frame = frame
+        self.height, self.width = frame.shape[:2]
+        self.scale = max(0.5, min(self.width / 1280, self.height / 720))
+        self._labels: list[Box] = []  # where there is one already
 
-    Returns:
-        BGR color tuple
+    def _px(self, size: float) -> int:
+        return max(1, round(size * self.scale))
+
+    def label(
+        self,
+        parts: str | tuple,
+        places: Iterable[Point],
+        color: tuple = WHITE,
+        background: tuple = INK,
+        size: float = 14,
+        required: bool = True,
+    ) -> None:
+        """Write a label in the first of ``places`` where it covers no other label.
+
+        Args:
+            parts: The text. A number in between texts is an arrow, as an angle:
+                0 points up, 90 to the right.
+            places: Top left corners. A place that is partly outside the picture
+                is moved inside.
+            required: If every place is taken, use the first one anyway.
+        """
+        text = (parts,) if isinstance(parts, str) else parts
+        plate = _plate(text, max(11, self._px(size)), color, background)
+        h, w = plate.shape[:2]
+        if h > self.height or w > self.width:
+            return
+        boxes = []
+        for x, y in places:
+            left = int(np.clip(x, 0, self.width - w))
+            top = int(np.clip(y, 0, self.height - h))
+            boxes.append((left, top, left + w, top + h))
+        free = [box for box in boxes if not any(_touch(box, other) for other in self._labels)]
+        if not free and not required:
+            return
+        left, top, right, bottom = (free or boxes)[0]
+        self.frame[top:bottom, left:right] = plate
+        self._labels.append((left, top, right, bottom))
+
+    def label_size(self, parts: str | tuple, size: float = 14) -> tuple[int, int]:
+        """(width, height) a label will have."""
+        text = (parts,) if isinstance(parts, str) else parts
+        h, w = _plate(text, max(11, self._px(size)), WHITE, INK).shape[:2]
+        return w, h
+
+    def _tint(self, box: Box, color: tuple, strength: float) -> None:
+        x1, y1, x2, y2 = (max(0, v) for v in box)  # a negative start would wrap around
+        area = self.frame[y1:y2, x1:x2]
+        if area.size:
+            solid = np.full_like(area, color)
+            area[:] = cv2.addWeighted(area, 1 - strength, solid, strength, 0)
+
+    def boxes(
+        self,
+        tracks: Sequence[Track],
+        marks: Mapping[int, str] | None = None,
+        show_trails: bool = False,
+    ) -> None:
+        """A thin box around every vehicle.
+
+        ``marks`` says what just happened to a vehicle: ``{track id: "counted"}``
+        turns it yellow, and ``"wrong_way"`` red.
+        """
+        for track in tracks if show_trails else ():
+            self._trail(track)
+        for track in tracks:
+            x1, y1, x2, y2 = (round(v) for v in track.bbox)
+            mark = (marks or {}).get(track.id)
+            color = {None: WHITE, "counted": YELLOW, "wrong_way": RED}[mark]
+            if mark:
+                self._tint((x1, y1, x2, y2), color, 0.25)
+            cv2.rectangle(self.frame, (x1, y1), (x2, y2), color, self._px(2.5 if mark else 1.4))
+
+    def names(
+        self,
+        tracks: Sequence[Track],
+        marks: Mapping[int, str] | None = None,
+        show_speed: bool = False,
+    ) -> None:
+        """The type and number of every vehicle, where there is room for a label."""
+        marks = marks or {}
+        # Vehicles that something happened to come first, then the nearest ones.
+        for track in sorted(tracks, key=lambda t: (t.id not in marks, -t.bbox[3])):
+            mark = marks.get(track.id)
+            text = f"{track.class_label} {track.id}"
+            if show_speed:
+                text += f"  {track.get_speed():.1f} px/frame"
+            if mark == "wrong_way":
+                text += "  wrong way"
+            left, top, right, _ = track.bbox
+            width, height = self.label_size(text)
+            if mark is None and not show_speed and width > 1.25 * (right - left):
+                continue  # far away: a label would hide it, and its neighbors
+            color, background = {"counted": (INK, YELLOW), "wrong_way": (WHITE, RED)}.get(
+                mark or "", (WHITE, INK)
+            )
+            self.label(text, [(left, top - height)], color, background, required=False)
+
+    def _trail(self, track: Track, opacity: float = 0.55) -> None:
+        """The path a vehicle took. Not drawn for one that stands still."""
+        points = np.array(track.history[-40:], dtype=float)
+        x1, y1, x2, y2 = track.bbox
+        if len(points) < 2 or np.ptp(points, axis=0).max() < 0.5 * min(x2 - x1, y2 - y1):
+            return
+        if len(points) > 5:  # average neighbors, because boxes shake a little
+            points = np.column_stack(
+                [np.convolve(axis, np.ones(5) / 5, "valid") for axis in points.T]
+            )
+        line = self._px(1.5)
+        x, y, w, h = cv2.boundingRect(points.astype(np.int32))
+        left, top = max(x - line, 0), max(y - line, 0)
+        area = self.frame[top : max(y + h + line, 0), left : max(x + w + line, 0)]
+        if area.size:
+            drawn = area.copy()
+            path = (points - (left, top)).round().astype(np.int32)
+            cv2.polylines(drawn, [path], False, WHITE, line, cv2.LINE_AA)
+            area[:] = cv2.addWeighted(drawn, opacity, area, 1 - opacity, 0)
+
+    def count_line(
+        self, p1: Point, p2: Point, name: str, ins: int, outs: int, alert: bool = False
+    ) -> None:
+        """A counting line. Its label has the counts, with an arrow for each way."""
+        color = RED if alert else YELLOW
+        ends = [(round(x), round(y)) for x, y in (p1, p2)]
+        for stroke, width in ((INK, self._px(4.5)), (color, self._px(3))):  # a dark edge
+            cv2.line(self.frame, ends[0], ends[1], stroke, width, cv2.LINE_AA)
+
+        inward = inward_angle(p1, p2)
+        text = (name, inward, f"{ins:,} in", inward + 180, f"{outs:,} out")
+        w, h = self.label_size(text, size=17)
+        gap = self._px(10)
+        (x1, y1), (x2, y2) = sorted(ends)  # left end first
+        places = [
+            (x1 - gap - w, y1 - h // 2),
+            (x2 + gap, y2 - h // 2),
+            (x1 + gap, y1 - gap - h),
+            (x1 + gap, y1 + gap),
+            (x2 - w, y2 - gap - h),
+            (x2 - w, y2 + gap),
+        ]
+
+        def beside_the_line(place: Point) -> bool:
+            x = int(np.clip(place[0], 0, max(0, self.width - w)))
+            y = int(np.clip(place[1], 0, max(0, self.height - h)))
+            return not cv2.clipLine((x - 2, y - 2, w + 4, h + 4), *ends)[0]
+
+        places = [p for p in places if beside_the_line(p)] or places
+        self.label(text, places, WHITE if alert else INK, color, size=17)
+
+    def zone(self, polygon: Sequence[Point], text: str, alert: bool = False) -> None:
+        """An area, lightly tinted, with its label on top of it."""
+        color = RED if alert else BLUE
+        points = np.array(polygon, dtype=float).round().astype(np.int32)
+        x, y, w, h = cv2.boundingRect(points)
+        left, top = max(x, 0), max(y, 0)
+        area = self.frame[top : max(y + h, 0), left : max(x + w, 0)]
+        if area.size:
+            tinted = area.copy()
+            cv2.fillPoly(tinted, [points - (left, top)], color)
+            area[:] = cv2.addWeighted(tinted, 0.2, area, 0.8, 0)
+        cv2.polylines(self.frame, [points], True, color, self._px(2), cv2.LINE_AA)
+        width, height = self.label_size(text, size=17)
+        gap = self._px(4)
+        places = [(x, y - gap - height), (x, y + h + gap), (x + w - width, y - gap - height)]
+        self.label(text, places, WHITE if alert else INK, color, size=17)
+
+    def shapes(self, detections: Sequence[Detection], strength: float = 0.35) -> None:
+        """Tint the exact shape of every detection that has one (--segmentation)."""
+        for found in detections:
+            if found.mask is None:
+                continue
+            mask = found.mask
+            if mask.shape != (self.height, self.width):
+                mask = cv2.resize(mask, (self.width, self.height))
+            inside = mask > 0.5
+            tinted = self.frame[inside] * (1 - strength) + np.array(WHITE) * strength
+            self.frame[inside] = tinted.astype(np.uint8)
+
+
+def inward_angle(p1: Point, p2: Point) -> int:
+    """Which way "in" is across a line: 0 is up in the picture, 90 to the right.
+
+    "In" is to your right when you stand on p1 and look at p2.
     """
-    if class_label and class_label in CLASS_COLORS:
-        return CLASS_COLORS[class_label]
-    return COLORS[track_id % len(COLORS)]
+    (x1, y1), (x2, y2) = p1, p2
+    return round(math.degrees(math.atan2(y1 - y2, x1 - x2)))
 
 
-def draw_tracks(
-    frame: np.ndarray,
-    tracks: list[Track],
-    show_id: bool = True,
-    show_label: bool = True,
-    show_speed: bool = True,
-    show_trajectory: bool = True,
-    thickness: int = 2,
-) -> None:
-    """
-    Draw track bounding boxes with IDs on frame (in-place)
+def _touch(a: Box, b: Box) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
-    Args:
-        frame: The frame to draw on (modified in-place)
-        tracks: List of tracks
-        show_id: Whether to show track IDs
-        show_label: Whether to show class labels
-        show_speed: Whether to show speed estimation
-        show_trajectory: Whether to draw trajectory path
-        thickness: Box line thickness
-    """
-    for track in tracks:
-        x1, y1, x2, y2 = map(int, track.bbox)
 
-        # Get color for this track (class-based if available)
-        color = get_color_for_track(track.id, track.class_label)
+@lru_cache(maxsize=2048)
+def _plate(parts: tuple, height: int, color: tuple, background: tuple) -> np.ndarray:
+    """Text and arrows on a solid background. Drawn once, then reused."""
+    big = 4  # draw it large and shrink it: smoother edges, even letter spacing
+    size = height * big
+    font = ImageFont.truetype(str(FONT_FILE), size)
+    font.set_variation_by_axes([650])
+    ascent, descent = font.getmetrics()
+    pad, space, arrow = round(size * 0.4), round(size * 0.35), round(size * 0.75)
 
-        # Draw trajectory if available
-        if show_trajectory and hasattr(track, "history") and len(track.history) > 1:
-            points = np.array(track.history, dtype=np.int32)
-            # Draw trajectory line
-            for i in range(len(points) - 1):
-                # Fade older points
-                alpha = (i + 1) / len(points)
-                line_color = tuple(int(c * alpha) for c in color)
-                cv2.line(frame, tuple(points[i]), tuple(points[i + 1]), line_color, 1)
-
-        # Draw bounding box
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
-
-        # Compact label: "car #3", optionally with speed appended.
-        if show_id and show_label:
-            label = f"{track.class_label} #{track.id}"
-        elif show_id:
-            label = f"#{track.id}"
-        elif show_label:
-            label = track.class_label
+    widths = [int(font.getlength(p)) if isinstance(p, str) else arrow for p in parts]
+    # After an arrow comes a small space, elsewhere a wide one.
+    spaces = [space if not isinstance(p, str) else 2 * space for p in parts[:-1]]
+    image = Image.new(
+        "RGB", (sum(widths) + sum(spaces) + 2 * pad, ascent + descent + pad // 2), background
+    )
+    draw, x = ImageDraw.Draw(image), pad
+    for part, width, after in zip(parts, widths, [*spaces, 0], strict=True):
+        if isinstance(part, str):
+            draw.text((x, pad // 2), part, font=font, fill=color)
         else:
-            label = ""
-        if show_speed and hasattr(track, "get_speed"):
-            # Kalman velocity magnitude, px per frame
-            label = f"{label} {track.get_speed():.1f}px/fr".strip()
-
-        if not label:
-            continue
-
-        # Draw label background + text (small, so it doesn't cover the object)
-        (label_width, label_height), baseline = cv2.getTextSize(
-            label, cv2.FONT_HERSHEY_SIMPLEX, 0.42, 1
-        )
-        cv2.rectangle(
-            frame, (x1, y1 - label_height - baseline - 4), (x1 + label_width + 4, y1), color, -1
-        )
-        cv2.putText(
-            frame,
-            label,
-            (x1 + 2, y1 - baseline - 2),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.42,
-            (255, 255, 255),
-            1,
-        )
+            draw.polygon(_arrow(x + arrow / 2, pad // 2 + ascent * 0.62, arrow, part), fill=color)
+        x += width + after
+    shrunk = (max(1, image.width // big), max(1, image.height // big))
+    return cv2.resize(np.asarray(image), shrunk, interpolation=cv2.INTER_AREA)
 
 
-def draw_segmentation_masks(
-    frame: np.ndarray, detections: list[Detection], alpha: float = 0.4
-) -> None:
-    """
-    Draw segmentation masks on frame (in-place)
-
-    Args:
-        frame: The frame to draw on (modified in-place)
-        detections: List of detections with masks
-        alpha: Transparency of mask overlay
-    """
-    for idx, det in enumerate(detections):
-        if det.mask is None:
-            continue
-
-        # Resize mask to frame size if needed
-        mask = det.mask
-        if mask.shape != frame.shape[:2]:
-            mask = cv2.resize(mask, (frame.shape[1], frame.shape[0]))
-
-        # Create colored mask
-        color = COLORS[idx % len(COLORS)]
-        colored_mask = np.zeros_like(frame, dtype=np.uint8)
-        colored_mask[mask > 0.5] = color
-
-        # Blend with frame
-        cv2.addWeighted(frame, 1.0, colored_mask, alpha, 0, frame)
+def _arrow(x: float, y: float, size: float, angle: float) -> list[tuple[float, float]]:
+    """The corners of an arrow like those on road signs, centered on (x, y)."""
+    up = [(0, -5), (5, 0.5), (2, 0.5), (2, 5), (-2, 5), (-2, 0.5), (-5, 0.5)]
+    sin, cos = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+    k = size / 10
+    return [(x + (px * cos - py * sin) * k, y + (px * sin + py * cos) * k) for px, py in up]

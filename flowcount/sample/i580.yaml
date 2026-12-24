@@ -1,0 +1,13 @@
+# The counting lines and the zone for i580.mp4.
+frame: [1280, 720]
+lines:
+  - name: eastbound
+    points: [[586, 326], [738, 478]]
+    expect: in
+  - name: westbound
+    points: [[1274, 226], [1036, 304]]
+    expect: in
+zones:
+  - name: shoulder
+    points: [[350, 452], [505, 325], [566, 342], [414, 450]]
+    dwell: 20

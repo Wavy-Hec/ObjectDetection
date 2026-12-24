@@ -1,5 +1,6 @@
-"""Tests for the tracker: SORT core (Kalman + Hungarian) with ByteTrack-style
-two-stage association, confirmed-latch, and predict_only coast mode."""
+"""Following vehicles: matching boxes, trusting new ones, and one number per vehicle."""
+
+import pytest
 
 from flowcount.detector import Detection
 from flowcount.tracker import Track, Tracker
@@ -9,26 +10,13 @@ def make_det(bbox, label="person", conf=0.9):
     return Detection(bbox=list(bbox), class_label=label, confidence=conf)
 
 
-def test_iou_identical_boxes():
-    assert Tracker._iou([0, 0, 10, 10], [0, 0, 10, 10]) == 1.0
-
-
-def test_iou_disjoint_boxes():
-    assert Tracker._iou([0, 0, 10, 10], [20, 20, 30, 30]) == 0.0
-
-
-def test_iou_half_overlap():
-    # Two 10x10 boxes overlapping in a 5x10 region -> inter=50, union=150.
-    assert abs(Tracker._iou([0, 0, 10, 10], [5, 0, 15, 10]) - (50 / 150)) < 1e-6
-
-
 def test_single_object_gets_stable_id():
     tracker = Tracker(min_hits=1, iou_threshold=0.3)
 
     tracks = tracker.update([make_det([100, 100, 200, 200])])
     assert len(tracks) == 1
     first_id = tracks[0].id
-    assert first_id == 0  # counter reset by the autouse fixture
+    assert first_id == 1  # every Tracker numbers its own vehicles from 1
 
     moved = tracker.update([make_det([108, 106, 208, 206])])
     assert len(moved) == 1
@@ -56,7 +44,7 @@ def test_track_expires_after_max_age():
         out = tracker.update([])  # no detections -> track ages out
 
     assert out == []
-    assert len(tracker.trackers) == 0
+    assert len(tracker.followed) == 0
 
 
 def test_track_center_and_speed():
@@ -74,9 +62,6 @@ def test_track_center_and_speed():
     assert track.get_speed() == 5.0  # 3-4-5 triangle
 
 
-# --- ByteTrack two-stage association -----------------------------------------
-
-
 def test_low_confidence_detection_recovers_existing_track():
     tracker = Tracker(min_hits=1)
     first = tracker.update([make_det([100, 100, 200, 200], conf=0.9)])
@@ -90,10 +75,10 @@ def test_low_confidence_detection_recovers_existing_track():
 
 
 def test_low_confidence_detection_never_spawns_a_track():
-    tracker = Tracker(min_hits=1)
+    tracker = Tracker(min_hits=1, track_high_thresh=0.35)
     out = tracker.update([make_det([100, 100, 200, 200], conf=0.3)])
     assert out == []
-    assert tracker.trackers == []
+    assert tracker.followed == []
 
 
 def test_detection_below_low_threshold_is_ignored():
@@ -104,10 +89,7 @@ def test_detection_below_low_threshold_is_ignored():
     out = tracker.update([make_det([100, 100, 200, 200], conf=0.05)])
     assert len(out) == 1
     assert out[0].time_since_update == 1  # coasting, not updated
-    assert len(tracker.trackers) == 1  # the track itself survives
-
-
-# --- Confirmed latch + output coast -------------------------------------------
+    assert len(tracker.followed) == 1  # the track itself survives
 
 
 def test_confirmed_track_survives_a_single_missed_frame():
@@ -127,57 +109,205 @@ def test_confirmed_track_survives_a_single_missed_frame():
     assert back[0].time_since_update == 0
 
 
-def test_confirmation_latch_with_min_hits():
-    tracker = Tracker(min_hits=3, max_age=30)
+def test_a_vehicle_is_trusted_from_its_third_detection():
+    """From the first frame of the video on: one false box there must not count either."""
+    tracker = Tracker(min_hits=3)
+    frames = [make_det([100 + 5 * i, 100, 200 + 5 * i, 200]) for i in range(4)]
+    assert [len(tracker.update([box])) for box in frames] == [0, 0, 1, 1]
 
-    # Burn the startup grace window (frame_count <= min_hits confirms early).
-    for _ in range(3):
-        tracker.update([])
-
-    # The spawning detection is hit #1; confirmation needs min_hits detections.
-    seen = []
-    for i in range(4):
-        out = tracker.update([make_det([100 + 5 * i, 100, 200 + 5 * i, 200])])
-        seen.append(len(out))
-    assert seen == [0, 0, 1, 1]  # tentative until the 3rd detection
-
-    # Latched: after a miss the confirmed track is still emitted immediately.
+    # Once trusted it stays trusted, also right after a missed detection.
     assert len(tracker.update([])) == 1
-    out = tracker.update([make_det([125, 100, 225, 200])])
-    assert len(out) == 1 and out[0].time_since_update == 0
+    (track,) = tracker.update([make_det([125, 100, 225, 200])])
+    assert track.time_since_update == 0
 
 
-# --- predict_only coast mode (detect-every-N) ---------------------------------
-
-
-def test_predict_only_coasts_along_velocity_then_expires():
+def test_between_detections_a_vehicle_moves_on_at_its_last_speed():
     tracker = Tracker(min_hits=1)
     tracker.update([make_det([100, 100, 200, 200])])
-    second = tracker.update([make_det([110, 100, 210, 200])])
-    x_prev = second[0].get_center()[0]
-
-    for expected_tsu in (1, 2):
-        out = tracker.predict_only(max_coast=2)
-        assert len(out) == 1
-        assert out[0].time_since_update == expected_tsu
-        x_now = out[0].get_center()[0]
-        assert x_now > x_prev  # moving forward on Kalman velocity
-        x_prev = x_now
-
-    # Past the coast window the track is withheld (but not deleted).
-    assert tracker.predict_only(max_coast=2) == []
-    assert len(tracker.trackers) == 1
+    (track,) = tracker.update([make_det([110, 100, 210, 200])])
+    before = track.get_center()[0]
+    for _ in range(2):
+        (track,) = tracker.predict_only()
+        assert track.get_center()[0] > before
+        before = track.get_center()[0]
 
 
-def test_detect_every_two_keeps_id_stable():
+@pytest.mark.parametrize("skipped", [0, 1, 2])
+def test_one_missed_detection_is_bridged_and_two_are_not(skipped):
+    """However many frames lie between two detections."""
+    tracker = Tracker(min_hits=1, output_coast=1)
+
+    def detect(boxes):
+        shown = [len(tracker.predict_only()) for _ in range(skipped)]
+        return [*shown, len(tracker.update(boxes))]
+
+    box = make_det([100, 100, 200, 200])
+    assert detect([box])[-1] == 1
+    assert detect([]) == [1] * skipped + [1]
+    assert detect([]) == [1] * skipped + [0]
+    assert detect([box])[-1] == 1  # not forgotten, only not shown
+    assert tracker.followed[0].id == 1
+
+
+@pytest.mark.parametrize("skipped", [0, 1, 2])
+def test_a_fast_vehicle_is_followed_from_its_first_detection(skipped):
+    """It moves 0.4 of its own length per frame, so up to 1.2 between two detections."""
+    tracker, ids = Tracker(min_hits=1), set()
+    for i in range(8):
+        for _ in range(skipped if i else 0):
+            tracker.predict_only()
+        x = 32 * i * (skipped + 1)
+        ids |= {t.id for t in tracker.update([make_det([x, 100, x + 80, 160], "car")])}
+    assert ids == {1}
+
+
+def _drive(tracker, labels, step=5.0, width=80, conf=0.8):
+    """One vehicle moving right by ``step`` px a frame, labeled as YOLO would each frame."""
+    out = []
+    for i, label in enumerate(labels):
+        x = 100 + step * i
+        out.append(tracker.update([make_det([x, 100, x + width, 160], label, conf)]))
+    return out
+
+
+def test_yolo_changing_its_mind_does_not_start_a_new_track():
+    labels = ["car"] * 10 + ["truck"] * 4 + ["bus"] * 2 + ["car"] * 5
+    frames = _drive(Tracker(min_hits=3), labels)
+    assert {t.id for tracks in frames for t in tracks} == {1}
+    # The label is what YOLO said most of the time, not what it said last.
+    assert {t.class_label for tracks in frames for t in tracks} == {"car"}
+
+
+def test_two_boxes_on_one_vehicle_make_one_track():
     tracker = Tracker(min_hits=1)
-    ids = set()
-    for step in range(6):
-        x = 100 + 10 * step
-        if step % 2 == 0:
-            out = tracker.update([make_det([x, 100, x + 100, 200])])
-        else:
-            out = tracker.predict_only(max_coast=1)
-        assert len(out) == 1
-        ids.add(out[0].id)
-    assert len(ids) == 1  # one object, one ID across detect + coast frames
+    for i in range(5):
+        x = 100 + 5 * i
+        tracks = tracker.update(
+            [
+                make_det([x, 100, x + 80, 160], "truck", 0.55),
+                make_det([x + 2, 101, x + 81, 161], "car", 0.80),
+            ]
+        )
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "car")]
+
+
+def test_person_in_front_of_a_car_stays_a_separate_track():
+    tracker = Tracker(min_hits=1)
+    boxes = [make_det([100, 100, 180, 200], "car"), make_det([104, 100, 184, 200], "person")]
+    assert sorted(t.class_label for t in tracker.update(boxes)) == ["car", "person"]
+
+
+def test_fast_vehicle_keeps_its_id_from_the_first_frame():
+    """It moves 0.8 of its own length per frame: too far for the boxes to overlap by 0.3."""
+    frames = _drive(Tracker(min_hits=1), ["car"] * 8, step=64, width=80)
+    assert {t.id for tracks in frames for t in tracks} == {1}
+
+
+def test_each_tracker_numbers_its_own_vehicles():
+    first, second = Tracker(min_hits=1), Tracker(min_hits=1)
+    box = [make_det([100, 100, 200, 200])]
+    assert first.update(box)[0].id == second.update(box)[0].id == 1
+
+
+def test_a_vehicle_sliding_behind_something_keeps_its_size():
+    """Its visible part shrinks by 8 px a frame. Hidden, it must not go on shrinking to nothing."""
+    tracker = Tracker(min_hits=1)
+    for _ in range(6):
+        tracker.update([make_det([100, 100, 200, 160], "car")])
+    for i in range(6):
+        tracker.update([make_det([100, 100, 200 - 8 * i, 160], "car")])
+    for _ in range(10):
+        tracker.update([])
+    (hidden,) = tracker.followed
+    x1, _, x2, _ = hidden.motion.bbox
+    assert x2 - x1 > 40
+
+
+def test_one_sure_mistake_does_not_change_the_label():
+    tracker = Tracker(min_hits=1)
+    for label, conf in [("car", 0.6)] * 5 + [("truck", 0.9)]:
+        (track,) = tracker.update([make_det([100, 100, 200, 160], label, conf)])
+    assert track.class_label == "car"
+
+
+@pytest.mark.parametrize(("class_aware", "ids"), [(True, [1, 2]), (False, [1])])
+def test_a_person_takes_over_a_cars_id_only_if_that_is_allowed(class_aware, ids):
+    tracker = Tracker(min_hits=1, class_aware=class_aware)
+    tracker.update([make_det([100, 100, 200, 160], "car")])
+    tracks = tracker.update([make_det([100, 100, 200, 160], "person")])
+    assert [t.id for t in tracks] == ids
+
+
+def test_a_surer_person_box_does_not_remove_the_car_behind_it():
+    person = make_det([104, 100, 184, 200], "person", 0.9)
+    car = make_det([100, 100, 180, 200], "car", 0.6)
+    tracks = Tracker(min_hits=1).update([person, car])
+    assert sorted(t.class_label for t in tracks) == ["car", "person"]
+
+
+def test_a_box_that_hardly_overlaps_is_another_vehicle():
+    tracker = Tracker(min_hits=1, iou_threshold=0.3)
+    for _ in range(3):
+        tracker.update([make_det([0, 0, 100, 60], "car")])
+    tracks = tracker.update([make_det([80, 0, 180, 60], "car")])  # they share a ninth
+    assert [t.id for t in tracks] == [1, 2]
+
+
+def test_two_boxes_never_share_a_track():
+    """In dense traffic a box can overlap its neighbor's track more than its own."""
+    tracker = Tracker(min_hits=1)
+    for _ in range(3):
+        tracker.update([make_det([0, 0, 100, 60], "car"), make_det([95, 0, 195, 60], "car")])
+    tracks = tracker.update([make_det([0, 0, 100, 60], "car"), make_det([45, 0, 145, 60], "car")])
+    assert [(t.id, t.time_since_update) for t in tracks] == [(1, 0), (2, 0)]
+
+
+def rider(x, seen="both", bike="bicycle"):
+    """YOLO's boxes for somebody on a bike: the person, the bike, or both."""
+    person = make_det([x + 10, 80, x + 40, 150], "person", 0.6)
+    two_wheeler = make_det([x, 110, x + 50, 170], bike, 0.5)
+    return {"both": [person, two_wheeler], "person": [person], "bike": [two_wheeler]}[seen]
+
+
+def test_a_rider_and_the_bike_are_one():
+    tracker = Tracker()
+    for i in range(10):
+        tracks = tracker.update(rider(100 + 5 * i))
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "bicycle")]
+    x1, y1, x2, y2 = tracks[0].bbox
+    assert abs(y1 - 80) < 3 and abs(y2 - 170) < 3  # the box goes around both
+
+
+def test_a_rider_keeps_one_number_whatever_yolo_sees():
+    """From far away it often sees only the person, and later on it misses one or the other."""
+    tracker = Tracker()
+    for i, seen in enumerate(["person"] * 8 + ["both", "person", "bike", "both", "person"] * 3):
+        tracks = tracker.update(rider(100 + 5 * i, seen, "motorcycle"))
+    assert [(t.id, t.class_label) for t in tracks] == [(1, "motorcycle")]
+
+
+def test_a_sure_person_on_an_unsure_bike_is_still_followed():
+    person, bike = rider(100)
+    bike.confidence = 0.2  # too weak to start a track on its own
+    assert len(Tracker(min_hits=1).update([person, bike])) == 1
+
+
+@pytest.mark.parametrize(
+    "person",
+    [
+        [110, 100, 140, 190],  # stands in front of it: feet lower than the wheels
+        [165, 80, 195, 150],  # next to it
+        [110, 20, 140, 100],  # behind it, further away
+    ],
+)
+def test_somebody_near_a_parked_bike_is_not_its_rider(person):
+    parked = make_det([100, 110, 150, 170], "bicycle", 0.8)
+    tracks = Tracker(min_hits=1).update([parked, make_det(person, "person", 0.8)])
+    assert sorted(t.class_label for t in tracks) == ["bicycle", "person"]
+
+
+def test_walking_past_a_parked_bike_changes_nothing():
+    tracker, parked = Tracker(), make_det([300, 110, 350, 170], "bicycle", 0.8)
+    for x in range(0, 600, 10):
+        tracks = tracker.update([parked, make_det([x, 100, x + 30, 190], "person", 0.8)])
+    assert sorted((t.class_label, t.id) for t in tracks) == [("bicycle", 1), ("person", 2)]

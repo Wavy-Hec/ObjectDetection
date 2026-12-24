@@ -1,98 +1,463 @@
-"""Tests for the FastAPI dashboard (synthetic mode, no ML deps needed)."""
+"""The dashboard, mostly on the sample clip.
 
+Most tests step the engine by hand with ``tick()`` instead of starting its
+thread, so nothing depends on timing.
+"""
+
+import asyncio
+import sqlite3
+import sys
+import threading
 import time
+from types import SimpleNamespace
 
+import cv2
+import numpy as np
+import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from flowcount.web.server import build_app
+from flowcount.analytics import SQLiteExporter
+from flowcount.detector import Detection
+from flowcount.layout import Layout, LineSpec, ZoneSpec
+from flowcount.video_source import VideoSource
+from flowcount.web import server
+from flowcount.web.server import DashboardEngine, build_app, engine_for, sample_engine
 
 
-def _wait_for_frame(client, timeout=5.0):
-    """The engine warms up asynchronously; poll until the first frame lands."""
-    deadline = time.time() + timeout
+@pytest.fixture
+def engine():
+    return sample_engine()
+
+
+@pytest.fixture
+def client(engine):
+    return TestClient(build_app(engine))  # not in a "with": the thread never starts
+
+
+def tick(engine, times=1):
+    for _ in range(times):
+        engine.tick()
+
+
+def play(engine):
+    """Until the video has ended."""
+    engine.tick()
+    while engine.status() != "finished":
+        engine.tick()
+
+
+def wait_for_status(client, wanted, seconds=10.0):
+    deadline = time.time() + seconds
     while time.time() < deadline:
-        resp = client.get("/frame.jpg")
-        if resp.status_code == 200:
-            return resp
+        if client.get("/api/stats").json()["status"] == wanted:
+            return
         time.sleep(0.02)
-    raise AssertionError(f"engine produced no frame within {timeout:.1f}s")
+    raise AssertionError(f"never became {wanted!r}: {client.get('/api/stats').json()}")
 
 
-def test_http_endpoints():
-    app = build_app()  # synthetic source
-    with TestClient(app) as client:  # 'with' triggers lifespan -> engine.start()
-        page = client.get("/")
-        assert page.status_code == 200
-        assert "FlowCount" in page.text
+class Camera(VideoSource):
+    """A camera that shows a gray road, or nothing while ``off``."""
 
-        frame = _wait_for_frame(client)
-        assert frame.headers["content-type"] == "image/jpeg"
-        assert frame.content[:2] == b"\xff\xd8"  # JPEG magic number
+    name, width, height, fps, is_live = "front door", 320, 240, 25, True
+    off = False
+    closed_by = None
 
-        stats = client.get("/api/stats").json()
-        for key in (
-            "mode",
-            "fps",
-            "tracks",
-            "detections",
-            "counts",
-            "zones",
-            "events",
-            "status",
-            "detect_every",
-        ):
-            assert key in stats
-        assert stats["mode"] == "synthetic"
-        assert stats["status"] == "ok"
-        assert "in" in stats["counts"] and "out" in stats["counts"]
+    def read(self):
+        self.timestamp += 1 / 25
+        return (False, None) if self.off else (True, np.full((240, 320, 3), 90, dtype=np.uint8))
 
-        heat = client.get("/heatmap.jpg")
-        assert heat.status_code in (200, 503)
+    def release(self):
+        self.closed_by = threading.current_thread().name
 
 
-def test_stats_before_first_frame_report_warming():
-    app = build_app()
-    # No lifespan: the engine never starts, mimicking the pre-first-frame gap.
-    client = TestClient(app)
-    stats = client.get("/api/stats").json()
-    assert stats["status"] == "warming"
-    assert stats["counts"] == {"in": 0, "out": 0, "in_by_class": {}, "out_by_class": {}}
+@pytest.fixture
+def camera(blob_detector):
+    layout = Layout.across_the_middle(320, 240)
+    return DashboardEngine(Camera(), blob_detector, layout)
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/static/dashboard.css", "/static/dashboard.js", "/font.ttf", "/api/layout"]
+)
+def test_everything_the_page_needs_is_there(client, path):
+    assert client.get(path).status_code == 200
+
+
+def test_before_the_first_picture(client):
+    assert client.get("/api/stats").json()["status"] == "warming"
     assert client.get("/frame.jpg").status_code == 503
+    assert client.get("/heatmap.jpg").status_code == 503
+    assert client.get("/healthz").status_code == 200
 
 
-def test_healthz_reports_engine_state():
+def test_pictures(engine, client):
+    tick(engine)
+    drawn, clean = client.get("/frame.jpg"), client.get("/frame.jpg?clean=true")
+    assert drawn.headers["content-type"] == clean.headers["content-type"] == "image/jpeg"
+    assert drawn.content[:2] == clean.content[:2] == b"\xff\xd8"
+    assert drawn.content != clean.content
+    assert client.get("/heatmap.jpg").status_code == 200
+
+
+def test_the_thread_runs_and_stops():
     app = build_app()
     with TestClient(app) as client:
-        _wait_for_frame(client)
-        health = client.get("/healthz")
-        assert health.status_code == 200
-        body = health.json()
-        assert body["status"] == "ok"
-        assert body["engine_alive"] is True
-        assert body["last_tick_age"] is not None
+        wait_for_status(client, "ok")
+        assert client.get("/healthz").json() == {"status": "ok"}
+    assert not app.state.engine._thread.is_alive()
 
 
-def test_websocket_stats():
-    app = build_app()
-    with TestClient(app) as client, client.websocket_connect("/ws/stats") as ws:
-        data = ws.receive_json()
-        assert "fps" in data and "counts" in data
+@pytest.fixture(scope="module")
+def ended():
+    """The sample clip, played to its end."""
+    engine = sample_engine()
+    play(engine)
+    return engine
 
 
-def test_events_accumulate_across_ticks():
-    """Events survive between stats reads instead of being overwritten per tick."""
-    app = build_app()
-    with TestClient(app) as client:
-        _wait_for_frame(client)
-        engine = app.state.engine
-        deadline = time.time() + 10.0
-        while time.time() < deadline:
-            if engine.snapshot()[1].get("events"):
-                break
-            time.sleep(0.05)
-        events_then = engine.snapshot()[1]["events"]
-        assert events_then, "synthetic scene produced no crossing events in 10s"
-        # Many ticks later, previously seen events are still reported.
-        time.sleep(0.3)
-        events_now = engine.snapshot()[1]["events"]
-        assert events_then[0] in events_now or len(events_now) == 12
+def test_all_numbers_agree(ended):
+    stats = TestClient(build_app(ended)).get("/api/stats").json()
+    counts = stats["counts"]
+    assert (counts["in"], counts["out"]) == (69, 0)  # what a person counts, too
+    assert sum(n["in"] for n in counts["by_class"].values()) == 69
+    assert stats["lines"] == [
+        {"name": "eastbound", "in": 35, "out": 0},
+        {"name": "westbound", "in": 34, "out": 0},
+    ]
+    assert sum(column[1] for column in stats["history"]) == 69
+    assert [column[0] for column in stats["history"]] == list(range(0, 45, 5))  # every 5 seconds
+    (shoulder,) = stats["zones"]
+    assert (shoulder["inside"], shoulder["alert"]) == (1, True)  # as the last picture says
+
+
+def test_a_vehicle_that_stays_too_long_is_reported(camera):
+    bay = ZoneSpec("bay", ((0, 0), (320, 0), (320, 240), (0, 240)), dwell=2)
+    camera.layout = Layout((320, 240), zones=[bay])
+    parked = Detection([100, 100, 160, 140], "truck", 0.9)
+    camera.detector = SimpleNamespace(detect=lambda frame: [parked])
+    tick(camera, 60)  # 2.4 seconds
+    stats = camera.stats()
+    (zone,) = stats["zones"]
+    assert (zone["name"], zone["inside"], zone["alert"]) == ("bay", 1, True)
+    assert 2 < zone["longest_s"] < 2.5
+    assert stats["events"][-1]["text"] == "truck 1 has been in bay for 2 s"
+
+
+def test_the_sample_starts_over_from_zero(ended, monkeypatch):
+    monkeypatch.setattr(server, "SAMPLE_PAUSE_S", 60)
+    tick(ended)
+    assert ended.status() == "finished"  # for a moment
+    monkeypatch.setattr(server, "SAMPLE_PAUSE_S", 0)
+    tick(ended)
+    stats = ended.stats()
+    assert (stats["status"], stats["frame"], stats["counts"]["in"]) == ("ok", 1, 0)
+    assert ended.detector.at == 1  # the boxes start over, too
+
+
+def test_websocket_sends_the_same_numbers(engine, client):
+    tick(engine, 3)
+    with client.websocket_connect("/ws/stats") as socket:
+        assert socket.receive_json() == client.get("/api/stats").json()
+
+
+def test_the_stream_announces_the_next_picture_at_once(engine):
+    """Chrome shows a picture only then, and after the end of a video there is no next one."""
+    tick(engine)
+    route = next(r for r in build_app(engine).routes if getattr(r, "path", "") == "/video")
+    chunks = route.endpoint().body_iterator
+
+    async def first_two():
+        return [await anext(chunks), await anext(chunks)]
+
+    announcement, picture = asyncio.run(first_two())
+    assert picture.startswith(b"\xff\xd8") and picture.endswith(announcement)
+
+
+def test_what_has_not_moved_keeps_counting_on_a_camera(camera):
+    tick(camera)
+    line = camera.analytics.analyzers[0]
+    line.counts["in"]["car"] = 7
+    kept, new = LineSpec("renamed", (line.p1, line.p2)), LineSpec("new", ((0, 60), (320, 60)))
+    camera.change_layout(Layout((320, 240), [kept, new]))
+    tick(camera)
+    assert camera.stats()["lines"] == [
+        {"name": "renamed", "in": 7, "out": 0},
+        {"name": "new", "in": 0, "out": 0},
+    ]
+
+
+def test_open_pages_notice_a_new_layout(engine, client):
+    before = client.get("/api/stats").json()["layout_version"]
+    client.put("/api/layout", json={"frame": [1280, 720], "zones": []})
+    assert client.get("/api/stats").json()["layout_version"] == before + 1
+
+
+def test_layout_is_fitted_to_the_video_and_saved(engine, client, tmp_path):
+    engine.layout_file = tmp_path / "layouts" / "junction.yaml"
+    small = {"frame": [640, 360], "lines": [{"name": "a", "points": [[320, 0], [320, 360]]}]}
+    answer = client.put("/api/layout", json=small).json()
+    assert answer["frame"] == [1280, 720]
+    assert answer["lines"][0]["points"] == [[640, 0], [640, 720]]
+    assert Layout.load(engine.layout_file).lines == [LineSpec("a", ((640, 0), (640, 720)))]
+
+
+def test_a_mistake_is_explained_and_changes_nothing(engine, client):
+    before = client.get("/api/layout").json()
+    bad = {"frame": [1280, 720], "lines": [{"name": "a", "points": [[5, 5]]}]}
+    answer = client.put("/api/layout", json=bad)
+    assert answer.status_code == 422
+    assert answer.json()["detail"] == "a needs exactly 2 points, got 1"
+    assert client.get("/api/layout").json() == before
+
+
+def test_read_only_refuses_changes(engine):
+    client = TestClient(build_app(engine, read_only=True))
+    layout = client.get("/api/layout").json()
+    assert layout["read_only"] is True
+    assert client.put("/api/layout", json=layout).status_code == 403
+
+
+def test_other_websites_cannot_look_in(engine):
+    tick(engine)
+    app = build_app(engine, allowed_hosts=["127.0.0.1", "localhost"])
+    client = TestClient(app, base_url="http://127.0.0.1:8000")
+    assert client.get("/api/stats").status_code == 200
+    assert TestClient(app, base_url="http://evil.example").get("/api/stats").status_code == 400
+
+    address = "ws://127.0.0.1:8000/ws/stats"
+    with client.websocket_connect(address, headers={"origin": "http://127.0.0.1:8000"}) as socket:
+        assert socket.receive_json()["status"] == "ok"
+    with client.websocket_connect(address) as socket:  # a program, not a website
+        assert socket.receive_json()["status"] == "ok"
+    for website in ("https://evil.example", "null"):
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(address, headers={"origin": website}),
+        ):
+            pass
+
+
+def test_a_failing_detector_is_shown_to_the_viewer(engine):
+    def broken(frame):
+        raise RuntimeError("no YOLO here")
+
+    engine.detector.detect = broken
+    with TestClient(build_app(engine)) as client:
+        wait_for_status(client, "error")
+        assert client.get("/api/stats").json()["error"] == "no YOLO here"
+        assert client.get("/healthz").status_code == 503
+
+
+def test_a_silent_camera_is_reported(camera):
+    client = TestClient(build_app(camera))
+    camera.source.off = True  # from the very start
+    tick(camera)
+    assert client.get("/api/stats").json()["status"] == "no signal"
+    camera.source.off = False
+    tick(camera)
+    assert client.get("/api/stats").json()["status"] == "ok"
+    camera._last_frame_at -= 10
+    assert client.get("/api/stats").json()["status"] == "no signal"
+    assert client.get("/healthz").status_code == 503
+
+
+def test_the_camera_is_closed_by_the_thread_that_reads_it(camera):
+    with TestClient(build_app(camera)) as client:
+        wait_for_status(client, "ok")
+    assert camera.source.closed_by == "counting"
+
+
+@pytest.fixture
+def options(monkeypatch, tmp_path, road_video, blob_detector):
+    """Parsed flowcount-web options for the small road video."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(server, "build_detector", lambda *_: blob_detector)
+
+    def parse(flags=""):
+        return server.parse_arguments(["--input", str(road_video), *flags.split()])
+
+    return parse
+
+
+def test_video_file_counts_like_the_command_line(options, tmp_path):
+    engine = engine_for(options("--export-csv out/web.csv"))
+    play(engine)
+    stats = engine.stats()
+    assert (stats["mode"], stats["source"], stats["status"]) == ("video", "road.mp4", "finished")
+    assert (stats["counts"]["in"], stats["counts"]["out"]) == (1, 1)
+    assert stats["lines"][0]["name"] == "middle"
+    assert all(0 < event["time"] < 2 for event in stats["events"])  # video time, not clock time
+    events = (tmp_path / "out" / "web_events.csv").read_text().splitlines()
+    assert len(events) == 3  # header and two crossings
+
+
+@pytest.mark.parametrize("frames_seen", [10, 1000])
+def test_changing_the_lines_counts_a_video_again_from_the_start(options, tmp_path, frames_seen):
+    """Whether it is still playing or has already ended, nobody should have to restart it."""
+    engine = engine_for(options("--export-csv web.csv --export-db web.db"))
+    tick(engine, frames_seen)
+    engine.change_layout(Layout((320, 240), [LineSpec("exit", ((0, 80), (320, 80)))]))
+    tick(engine)
+    assert engine.stats()["frame"] == 1
+    play(engine)
+    stats = engine.stats()
+    assert stats["lines"] == [{"name": "exit", "in": 1, "out": 1}]  # not added to the old count
+    assert [e["where"] for e in stats["events"]] == ["exit", "exit"]
+    events = (tmp_path / "web_events.csv").read_text().splitlines()
+    assert len(events) == 3 and "exit" in events[1]
+
+    db = sqlite3.connect(tmp_path / "web.db")
+    runs = db.execute("SELECT count(*) FROM events GROUP BY run_id").fetchall()
+    assert runs == ([(2,)] if frames_seen == 10 else [(2,), (2,)])  # no half-finished runs
+    db.close()
+
+
+def test_a_wrong_model_name_costs_nothing(options, tmp_path, blob_detector):
+    """Neither the results of an earlier run, nor the start of the video."""
+    (tmp_path / "web.csv").write_text("yesterday's counts")
+
+    def load():
+        raise RuntimeError("no such model")
+
+    blob_detector.load = load
+    engine = engine_for(options("--export-csv web.csv"))
+    for _ in range(60):  # more than the video has frames
+        with pytest.raises(RuntimeError):
+            engine.tick()
+    assert (tmp_path / "web.csv").read_text() == "yesterday's counts"
+    blob_detector.load = lambda: None
+    play(engine)
+    assert engine.stats()["frame"] == 50
+
+
+def test_every_video_has_its_own_layout_file(options, tmp_path):
+    first = engine_for(options())
+    zone = ZoneSpec("bay", ((0, 0), (90, 0), (90, 90)))
+    first.change_layout(Layout((320, 240), [LineSpec("exit", ((0, 60), (320, 60)))], [zone]))
+    assert (tmp_path / "road.layout.yaml").exists()
+    assert [line.name for line in engine_for(options()).layout.lines] == ["exit"]
+    elsewhere = engine_for(options("--layout other.yaml"))
+    assert elsewhere.layout_file.name == "other.yaml"
+
+
+def test_dashboard_takes_its_settings_from_the_config_file(options, tmp_path):
+    (tmp_path / "config.yaml").write_text(
+        "tracker: {min_hits: 9}\nvisualization: {show_trails: true}"
+    )
+    engine = engine_for(options("--max-age 77"))
+    engine.tick()
+    assert engine.pipeline.tracker.min_hits == 9
+    assert engine.pipeline.tracker.max_age == 77
+    assert engine.pipeline.show_trails
+
+
+@pytest.mark.parametrize(
+    ("minutes", "column_s"), [(0.75, 5), (5, 30), (13.5, 60), (60, 300), (600, 1800)]
+)
+def test_the_chart_has_a_sensible_number_of_columns(camera, minutes, column_s):
+    camera.source.total_frames = round(minutes * 60 * camera.source.fps)
+    engine = DashboardEngine(camera.source, None, camera.layout)
+    assert engine.column_s == column_s
+
+
+def test_pictures_are_shrunk_for_the_page():
+    jpeg = server.to_jpeg(np.zeros((2160, 3840, 3), dtype=np.uint8))
+    assert cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR).shape == (720, 1280, 3)
+
+
+def test_viewers_get_every_picture_once(engine):
+    route = next(r for r in build_app(engine).routes if getattr(r, "path", "") == "/video")
+    pictures = route.endpoint().body_iterator
+
+    async def watch():
+        await anext(pictures), await anext(pictures)
+        with pytest.raises(asyncio.TimeoutError):  # nothing new, so nothing is sent
+            await asyncio.wait_for(anext(pictures), 0.1)
+
+    tick(engine)
+    asyncio.run(watch())
+
+
+def test_the_dashboard_keeps_the_pace_of_the_video(engine):
+    ticks = []
+    engine.tick = lambda: ticks.append(1)  # takes no time
+    engine.start()
+    time.sleep(0.5)
+    engine.stop()
+    assert len(ticks) <= 0.5 * engine.source.fps + 3
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Run the flowcount-web command, up to where it would start serving; returns the app."""
+
+    def start(flags=""):
+        served = []
+        monkeypatch.setattr(sys, "argv", ["flowcount-web", *flags.split()])
+        monkeypatch.setattr("uvicorn.run", lambda app, **_: served.append(app))
+        monkeypatch.setattr(server.signal, "signal", lambda *_: None)
+        server.main()
+        return served[0]
+
+    return start
+
+
+def test_the_command_only_lets_this_computer_in(started):
+    app = started()
+    assert TestClient(app, base_url="http://127.0.0.1:8000").get("/").status_code == 200
+    assert TestClient(app, base_url="http://evil.example").get("/").status_code == 400
+    app = started("--host 0.0.0.0")
+    assert TestClient(app, base_url="http://192.168.1.50:8000").get("/").status_code == 200
+
+
+def test_a_wrong_input_gets_one_clear_line(started):
+    with pytest.raises(SystemExit, match="flowcount-web: no such video: nope.mp4"):
+        started("--input nope.mp4")
+
+
+def test_the_read_only_flag_works(started):
+    client = TestClient(started("--read-only"), base_url="http://localhost")
+    assert client.put("/api/layout", json={"frame": [1280, 720]}).status_code == 403
+
+
+def test_stopping_the_dashboard_finishes_the_exports(camera, tmp_path):
+    camera.open_exporters = lambda: [SQLiteExporter(tmp_path / "web.db")]
+    with TestClient(build_app(camera)) as client:
+        wait_for_status(client, "ok")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        camera.analytics.exporters[0].conn.execute("SELECT 1")
+
+
+def test_detect_every_reaches_the_dashboard(options):
+    assert engine_for(options("--detect-every 3")).detect_every == 3
+
+
+def test_a_saved_layout_is_fitted_to_the_video(options, tmp_path):
+    line = LineSpec("a", ((0, 240), (640, 240)))
+    Layout((640, 480), [line]).save(tmp_path / "road.layout.yaml")
+    assert engine_for(options()).layout.lines[0].points == ((0, 120), (320, 120))
+
+
+def test_counting_again_starts_the_chart_again(options):
+    engine = engine_for(options())
+    play(engine)
+    engine.change_layout(Layout((320, 240), [LineSpec("exit", ((0, 80), (320, 80)))]))
+    play(engine)
+    assert engine.stats()["history"] == [[0, 1, 1]]
+
+
+def test_the_chart_survives_a_corrected_clock(camera):
+    tick(camera)
+    for now, columns in ((7200, 1), (7260, 2), (3600, 1), (3660, 2)):
+        camera._time = now
+        camera._remember([])
+        assert [start for start, _, _ in camera._history][-1] == now
+        assert len([start for start, _, _ in camera._history if start >= 3600]) == columns
+
+
+@pytest.mark.parametrize("option", ["--export-csv t.csv", "--live", "--model yolo11s.pt"])
+def test_options_that_need_a_video_say_so(option, capsys):
+    with pytest.raises(SystemExit):
+        server.parse_arguments(option.split())
+    assert f"{option.split()[0]} needs --input" in capsys.readouterr().err

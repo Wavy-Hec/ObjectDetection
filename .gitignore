@@ -1,53 +1,42 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
+build/
+dist/
+*.egg-info/
+.venv
+venv/
+env/
+.env
 
-# Models (large files)
+# Models
 *.pt
 *.pth
 *.onnx
 *.weights
 
-# IDEs
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Jupyter
-.ipynb_checkpoints
-
-# Environment
-.env
-.venv
-env/
-venv/
-
-# Build
-build/
-dist/
-*.egg-info/
-
-# Output
+# What FlowCount writes
+runs/
 output/
 results/
-runs/
+/heatmap.jpg
+/flowcount_*.jpg
+*.layout.yaml
 *.mp4
+!flowcount/sample/i580.mp4
 *.avi
-frame_*.jpg
+*.db
 
-
-# Tool caches / coverage
+# Tools and editors
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
 .coverage
 htmlcov/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*~

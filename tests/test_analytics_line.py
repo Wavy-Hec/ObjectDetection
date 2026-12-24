@@ -1,6 +1,9 @@
-"""Tests for the line-crossing counter."""
+"""Counting what crosses a line."""
+
+import pytest
 
 from flowcount.analytics import LineCrossingCounter
+from flowcount.layout import Layout
 
 
 def test_counts_a_crossing(make_track, make_ctx):
@@ -74,3 +77,140 @@ def test_crossing_survives_short_dropout(make_track, make_ctx):
     counter.update(make_ctx([], frame_index=3))  # dropout
     events = counter.update(make_ctx([make_track(1, [40, 140, 60, 160])], frame_index=4))
     assert len(events) == 1  # prev center survived the grace window
+
+
+def _drive(counter, make_track, make_ctx, ys, half=20):
+    """Feed one car (a 2*half px box) whose center is at x=100 and each y in ``ys``."""
+    events = []
+    for i, y in enumerate(ys, 1):
+        box = [100 - half, y - half, 100 + half, y + half]
+        events += counter.update(make_ctx([make_track(1, box, "car")], frame_index=i))
+    return events
+
+
+def test_car_waiting_on_the_line_is_counted_once(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (200, 100), expected_direction="in")
+    arriving = [40, 60, 80, 95]
+    waiting = [100 + (2 if i % 2 else -2) for i in range(300)]  # the box trembles by 2 px
+    leaving = [105, 120, 140]
+    events = _drive(counter, make_track, make_ctx, arriving + waiting + leaving)
+    assert [e.kind for e in events] == ["line_cross"]  # one count, no wrong-way alarms
+    assert (counter.total_in, counter.total_out) == (1, 0)
+
+
+def test_a_waiting_car_that_is_half_hidden_is_counted_once(make_track, make_ctx):
+    """Something in front of it makes its box jump by a third of its size, again and again."""
+    counter = LineCrossingCounter((0, 100), (200, 100), expected_direction="in")
+    jumping = [107 if i % 20 < 10 else 94 for i in range(300)]
+    events = _drive(counter, make_track, make_ctx, [40, 70, *jumping, 130, 160])
+    assert [e.kind for e in events] == ["line_cross"]
+    assert (counter.total_in, counter.total_out) == (1, 0)
+
+
+def test_center_landing_exactly_on_the_line_keeps_its_direction(make_track, make_ctx):
+    up = LineCrossingCounter((0, 100), (200, 100))
+    _drive(up, make_track, make_ctx, [130, 100, 70])
+    assert (up.total_in, up.total_out) == (0, 1)
+
+    down = LineCrossingCounter((0, 100), (200, 100))
+    _drive(down, make_track, make_ctx, [70, 100, 130])
+    assert (down.total_in, down.total_out) == (1, 0)
+
+
+def test_u_turn_counts_once_each_way(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    _drive(counter, make_track, make_ctx, [60, 90, 120, 150, 120, 90, 60])
+    assert (counter.total_in, counter.total_out) == (1, 1)
+
+
+def test_driving_around_the_end_of_the_line_is_not_a_crossing(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (50, 100))  # the car passes at x=100
+    assert _drive(counter, make_track, make_ctx, [60, 90, 120, 150]) == []
+
+
+def test_crossing_while_hidden_still_counts(make_track, make_ctx):
+    """The tracker can bring a car back after up to 30 hidden frames (max_age)."""
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    counter.update(make_ctx([make_track(1, [80, 40, 120, 80], "car")], frame_index=1))
+    for i in range(2, 27):  # 25 frames behind a lamp post
+        counter.update(make_ctx([], frame_index=i))
+    events = counter.update(make_ctx([make_track(1, [80, 130, 120, 170], "car")], frame_index=27))
+    assert [e.data["direction"] for e in events] == ["in"]
+
+
+def test_a_car_hidden_for_very_long_is_not_counted_again(make_track, make_ctx):
+    """The tracker may be told to remember vehicles for longer than a line normally does."""
+    layout = Layout.from_dict({"frame": [200, 200], "lines": [{"points": [[0, 100], [200, 100]]}]})
+    (counter,) = layout.analyzers(grace_frames=500)
+    _drive(counter, make_track, make_ctx, [60, 90, 120, 150])
+    for i in range(5, 405):
+        counter.update(make_ctx([], frame_index=i))
+    back = make_track(1, [80, 130, 120, 170], "car")
+    back.history, back.age = [(100.0, 60.0), (100.0, 150.0)], 405
+    counter.update(make_ctx([back], frame_index=406))
+    assert (counter.total_in, counter.total_out) == (1, 0)
+
+
+def test_vehicle_first_seen_beside_the_line_still_counts(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    _drive(counter, make_track, make_ctx, [98, 110, 130])  # picked up 2 px before the line
+    assert (counter.total_in, counter.total_out) == (1, 0)
+
+
+def test_crossing_made_before_the_track_was_confirmed_counts(make_track, make_ctx):
+    """The tracker shows a vehicle only after a few detections; it may have crossed by then."""
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    counter.update(make_ctx([], frame_index=1))
+    late = make_track(1, [80, 110, 120, 150], "car")
+    late.history, late.age = [(100.0, 80.0), (100.0, 105.0), (100.0, 130.0)], 2
+    counter.update(make_ctx([late], frame_index=4))
+    assert (counter.total_in, counter.total_out) == (1, 0)
+
+
+def test_new_line_ignores_what_happened_before_it_was_drawn(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (200, 100))
+    old = make_track(1, [80, 110, 120, 150], "car")
+    old.history, old.age = [(100.0, 20.0), (100.0, 130.0)], 40
+    counter.update(make_ctx([old], frame_index=500))  # first frame this line has seen
+    assert (counter.total_in, counter.total_out) == (0, 0)
+
+
+def test_line_needs_two_different_points():
+    with pytest.raises(ValueError, match="two different points"):
+        LineCrossingCounter((50, 50), (50, 50))
+
+
+def test_the_margin_goes_by_the_shorter_side_of_the_box(make_track, make_ctx):
+    """A long truck must not have to drive on for meters before it counts."""
+    counter = LineCrossingCounter((0, 100), (400, 100))
+    for i, y in enumerate([80, 110], 1):
+        counter.update(make_ctx([make_track(1, [50, y - 20, 350, y + 20], "truck")], i))
+    assert counter.total_in == 1  # 10 px past the line: enough for a height of 40
+
+
+def test_the_table_has_every_number_in_its_own_column(make_track, make_ctx):
+    counter = LineCrossingCounter((0, 100), (200, 100), name="north")
+    _drive(counter, make_track, make_ctx, [60, 140])  # one car, inwards
+    rows = [line.split() for line in counter.report().splitlines()]
+    assert rows == [["north", "in", "out"], ["car", "1", "0"], ["total", "1", "0"]]
+
+
+def test_the_line_on_the_video_shows_the_totals_and_the_alert(make_track, make_ctx):
+    class Drawn:
+        def count_line(self, p1, p2, *shown):
+            self.shown = shown
+
+    counter, canvas = LineCrossingCounter((0, 100), (200, 100), "north"), Drawn()
+    counter.expected_direction = "out"
+    _drive(counter, make_track, make_ctx, [60, 140])  # inwards: the wrong way
+    counter.draw(canvas)
+    assert canvas.shown == ("north", 1, 0, True)
+
+
+def test_a_waiting_bus_seen_from_the_side_is_counted_once(make_track, make_ctx):
+    """People walking past hide one end of it, and its box jumps by a quarter of its length."""
+    counter = LineCrossingCounter((300, 0), (300, 400))
+    whole, half_hidden = [150, 100, 460, 160], [150, 100, 310, 160]
+    for i, box in enumerate([[400, 100, 710, 160], whole, half_hidden] + [whole, half_hidden] * 9):
+        counter.update(make_ctx([make_track(1, box, "bus")], i))
+    assert counter.total_in + counter.total_out == 1

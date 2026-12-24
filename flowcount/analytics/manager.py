@@ -1,73 +1,86 @@
-"""AnalyticsManager — fans each frame's tracks out to all analyzers, exporters,
-and the optional event-clip recorder.
-
-This is the single object the Pipeline talks to (via ``update(ctx)`` and
-``draw(frame)``), keeping the pipeline agnostic of which analytics are active.
-"""
+"""Hands every frame to all counters, exporters and the clip recorder."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+import sqlite3
+from collections.abc import Callable, Sequence
 
 import numpy as np
 
+from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext
+from .recorder import EventClipRecorder
 
 logger = logging.getLogger(__name__)
 
 
 class AnalyticsManager:
+    """Holds the counters, the exporters and the clip recorder for the Pipeline."""
+
     def __init__(
         self,
-        analyzers: Sequence[Analyzer] | None = None,
-        exporters: Sequence | None = None,
-        recorder=None,
+        analyzers: Sequence[Analyzer] = (),
+        exporters: Sequence = (),
+        recorder: EventClipRecorder | None = None,
     ):
-        self.analyzers: list[Analyzer] = list(analyzers or [])
-        self.exporters = list(exporters or [])
+        self.analyzers = list(analyzers)
+        self.exporters = list(exporters)
         self.recorder = recorder
-        self.events: list[Event] = []  # events from the most recent frame
+        self.problems: list[Exception] = []  # what went wrong in finish()
 
     def update(self, ctx: FrameContext) -> list[Event]:
-        events: list[Event] = []
-        for analyzer in self.analyzers:
-            events.extend(analyzer.update(ctx))
-
+        """Count this frame, export it, and return what happened in it."""
+        events = [event for analyzer in self.analyzers for event in analyzer.update(ctx)]
         for exporter in self.exporters:
             exporter.write_tracks(ctx)
-            if events:
-                exporter.write_events(events)
-
-        if self.recorder is not None and ctx.frame is not None:
-            self.recorder.process(ctx.frame, events, ctx.frame_index)
-
-        for e in events:
-            logger.info("event: %s", e.summary())
-
-        self.events = events
+        self._publish(events)
         return events
 
-    def draw(self, frame: np.ndarray) -> None:
-        for analyzer in self.analyzers:
-            analyzer.draw(frame)
+    def _publish(self, events: list[Event]) -> None:
+        for event in events:
+            logger.info("%s", event.summary())
+        if events:
+            for exporter in self.exporters:
+                exporter.write_events(events)
 
-    def save(self, path_prefix: str) -> list[str]:
-        """Ask each analyzer to persist any artifact (e.g. heatmap image)."""
-        saved = []
+    def draw(self, canvas: Canvas) -> None:
         for analyzer in self.analyzers:
-            path = analyzer.save(path_prefix)
-            if path:
-                saved.append(path)
-                logger.info("Saved analytics artifact: %s", path)
-        return saved
+            analyzer.draw(canvas)
 
-    def close(self) -> None:
-        for exporter in self.exporters:
-            exporter.close()
+    def record(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
+        """Offer the finished picture to the clip recorder."""
         if self.recorder is not None:
-            self.recorder.close()
+            self.recorder.process(frame, events, timestamp)
 
-    @property
-    def is_empty(self) -> bool:
-        return not (self.analyzers or self.exporters or self.recorder)
+    def finish(self) -> list[Event]:
+        """Call once at the end: closes open zone visits, files and clips.
+
+        If the disk is full, the rest is still finished. ``problems`` says what went
+        wrong, and ``exporters`` keeps only those whose files are complete.
+        """
+        events = [event for analyzer in self.analyzers for event in analyzer.finish()]
+        self._try(lambda: self._publish(events))
+        self.exporters = [exporter for exporter in self.exporters if self._try(exporter.close)]
+        if self.recorder is not None:
+            self._try(self.recorder.close)
+        return events
+
+    def _try(self, step: Callable[[], None]) -> bool:
+        try:
+            step()
+        except (OSError, sqlite3.Error) as problem:
+            logger.error("Could not finish saving: %s", problem)
+            self.problems.append(problem)
+            return False
+        return True
+
+    def discard(self) -> None:
+        """Stop without keeping this run: the numbers of half a video would be wrong."""
+        for exporter in self.exporters:
+            exporter.discard()
+
+    def report(self) -> str:
+        """What was counted, as text for the end of a run."""
+        parts = [analyzer.report() for analyzer in self.analyzers]
+        return "\n\n".join(part for part in parts if part)

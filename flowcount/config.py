@@ -1,10 +1,6 @@
-"""Typed configuration for the object tracking system.
+"""Reads config.yaml. Every setting has a default, so the file is optional.
 
-Loads ``config.yaml`` into dataclasses so the rest of the codebase reads
-defaults from one place. CLI flags override these defaults (see ``main.py``).
-
-Uses only the standard library + ``pyyaml`` (already a project dependency) —
-no extra packages required.
+A mistake is an error that names the setting. Otherwise nobody would notice a typo.
 """
 
 from __future__ import annotations
@@ -12,33 +8,29 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 import yaml
 
+from .tracker import LOOKALIKES
+
 logger = logging.getLogger(__name__)
 
+DEFAULT_CONFIG_PATH = Path("config.yaml")
 
-def _default_config_path() -> Path:
-    """./config.yaml when present (works for installed packages run from any
-    project dir), else the repo-root copy next to this package (editable
-    installs / running from a clone)."""
-    cwd_config = Path("config.yaml")
-    if cwd_config.exists():
-        return cwd_config
-    return Path(__file__).resolve().parent.parent / "config.yaml"
-
-
-DEFAULT_CONFIG_PATH = _default_config_path()
+Share = float  # a number from 0 to 1
+PictureSize = int  # YOLO works on blocks of 32 pixels
 
 
 @dataclass
 class DetectorConfig:
     model_name: str = "yolo11n.pt"
-    confidence_threshold: float = 0.20
-    image_size: int = 640
+    confidence_threshold: Share = 0.20
+    image_size: PictureSize = 640
     device: str = "auto"
     use_half: bool = True
+    min_box_size: int = 20
+    nms_iou: Share = 0.5
     target_classes: list[str] | None = None
 
 
@@ -46,10 +38,11 @@ class DetectorConfig:
 class TrackerConfig:
     max_age: int = 30
     min_hits: int = 3
-    iou_threshold: float = 0.3
+    iou_threshold: Share = 0.3
     class_aware: bool = True
-    track_high_thresh: float = 0.5
-    track_low_thresh: float = 0.1
+    lookalikes: list[str] = field(default_factory=lambda: list(LOOKALIKES))
+    track_high_thresh: Share = 0.35
+    track_low_thresh: Share = 0.1
     output_coast: int = 1
 
 
@@ -63,25 +56,11 @@ class VideoConfig:
     output_path: str | None = None
     display: bool = True
     fps_limit: float | None = None
+    clip_seconds_before: float = 2.0
+    clip_seconds_after: float = 3.0
     webcam_width: int = 1280
     webcam_height: int = 720
-    webcam_fps: int = 30
-
-
-T = TypeVar("T")
-
-
-def _build(dc_type: type[T], data: dict[str, Any] | None) -> T:
-    """Build a dataclass from a dict, ignoring unknown keys and filling
-    missing keys with the dataclass defaults."""
-    if not data:
-        return dc_type()  # type: ignore[call-arg]
-    known = {f.name for f in fields(dc_type)}  # type: ignore[arg-type]
-    unknown = set(data) - known
-    if unknown:
-        logger.warning("Ignoring unknown config keys for %s: %s", dc_type.__name__, sorted(unknown))
-    kwargs = {k: v for k, v in data.items() if k in known}
-    return dc_type(**kwargs)  # type: ignore[call-arg]
+    webcam_fps: float = 30
 
 
 @dataclass
@@ -92,35 +71,63 @@ class AppConfig:
     video: VideoConfig = field(default_factory=VideoConfig)
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> AppConfig:
-        data = data or {}
-        return cls(
-            detector=_build(DetectorConfig, data.get("detector")),
-            tracker=_build(TrackerConfig, data.get("tracker")),
-            visualization=_build(VisualizationConfig, data.get("visualization")),
-            video=_build(VideoConfig, data.get("video")),
-        )
+    def from_dict(cls, data: Any) -> AppConfig:
+        """Defaults, with the given settings on top. Raises ValueError for any mistake."""
+        config = cls()
+        sections = [f.name for f in fields(cls)]
+        if not isinstance(data or {}, dict):
+            raise ValueError(f"expected the sections {', '.join(sections)}, got {data!r}")
+        for section, settings in (data or {}).items():
+            if section not in sections:
+                raise ValueError(f"no section {section!r}; there are {', '.join(sections)}")
+            if not isinstance(settings or {}, dict):
+                raise ValueError(f"{section} should contain settings, got {settings!r}")
+            for name, value in (settings or {}).items():
+                config.set(section, name, value)
+        return config
 
-    @classmethod
-    def from_yaml(cls, path: Path) -> AppConfig:
-        with open(path) as f:
-            data = yaml.safe_load(f) or {}
-        return cls.from_dict(data)
+    def set(self, section: str, name: str, value: Any) -> None:
+        """Change one setting. Raises ValueError if there is no such setting, or no such value."""
+        target = getattr(self, section)
+        kinds = {f.name: str(f.type) for f in fields(target)}
+        if name not in kinds:
+            raise ValueError(f"{section} has no setting {name!r}; it has {', '.join(kinds)}")
+        may_be_empty = kinds[name].endswith(" | None")
+        fits, description = KINDS[kinds[name].removesuffix(" | None")]
+        if not (fits(value) or (value is None and may_be_empty)):
+            raise ValueError(f"{section}.{name} should be {description}, got {value!r}")
+        setattr(target, name, value)
 
 
-def load_config(path: Path | None = None) -> AppConfig:
-    """Load configuration from YAML, falling back to defaults if absent.
+# What may be written for each kind of setting, and how to describe it.
+KINDS = {
+    "bool": (lambda v: isinstance(v, bool), "true or false"),
+    "int": (lambda v: type(v) is int and v >= 0, "a whole number, 0 or more"),
+    "float": (lambda v: type(v) in (int, float) and v >= 0, "a number, 0 or more"),
+    "Share": (lambda v: type(v) in (int, float) and 0 <= v <= 1, "a number from 0 to 1"),
+    "PictureSize": (lambda v: type(v) is int and v >= 32, "a whole number, 32 or more"),
+    "str": (lambda v: isinstance(v, str), "text"),
+    "list[str]": (
+        lambda v: isinstance(v, list) and all(isinstance(item, str) for item in v),
+        "a list, like [car, truck]",
+    ),
+}
 
-    Args:
-        path: Path to a YAML config file. Defaults to the repo's
-            ``config.yaml``.
 
-    Returns:
-        A populated :class:`AppConfig` (all defaults if the file is missing).
+def load_config(path: str | Path | None = None) -> AppConfig:
+    """Read a config file.
+
+    Without a path it uses ./config.yaml if there is one, else the defaults.
+    A path that was asked for must exist.
     """
-    path = Path(path) if path is not None else DEFAULT_CONFIG_PATH
-    if not path.exists():
-        logger.warning("Config file not found at %s; using built-in defaults", path)
+    if path is None and not DEFAULT_CONFIG_PATH.exists():
         return AppConfig()
-    logger.info("Loaded configuration from %s", path)
-    return AppConfig.from_yaml(path)
+    path = Path(path or DEFAULT_CONFIG_PATH)
+    try:
+        config = AppConfig.from_dict(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        raise ValueError(f"no such config file: {path}") from None
+    except (ValueError, yaml.YAMLError) as problem:
+        raise ValueError(f"{path}: {problem}") from problem
+    logger.info("Settings from %s", path)
+    return config
