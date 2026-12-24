@@ -1,31 +1,32 @@
-# FlowCount dashboard image — synthetic demo by default, so it runs with no
-# model download, camera, or GPU. Port 7860 makes it Hugging Face Spaces
-# (Docker Space) compatible as-is.
+# The dashboard in a container.
 #
 #   docker build -t flowcount .
-#   docker run -p 7860:7860 flowcount
+#   docker run --rm -p 127.0.0.1:7860:7860 flowcount
 #
-# Single worker only: DashboardEngine holds in-process state (counts, heatmap),
-# so scaling out workers would give each its own diverging dashboard.
+# That shows the sample clip at http://localhost:7860. To count your own video or
+# camera, include YOLO (which makes the image much larger):
+#
+#   docker build --build-arg EXTRAS=web,yolo -t flowcount .
+#   docker run --rm -p 127.0.0.1:7860:7860 flowcount --input rtsp://camera/stream --live
 
-FROM python:3.11-slim
+FROM python:3.13-slim
+
+ARG EXTRAS=web
 
 WORKDIR /app
-
-COPY pyproject.toml README.md LICENSE ./
+COPY pyproject.toml README.md LICENSE config.yaml ./
 COPY flowcount ./flowcount
-COPY config.yaml ./
 
-# opencv-python-headless replaces opencv-python: slim images ship no libGL,
-# and the dashboard never opens display windows.
-RUN pip install --no-cache-dir ".[web]" \
+# The slim image has no screen libraries, so use the OpenCV build without windows.
+RUN pip install --no-cache-dir ".[${EXTRAS}]" \
     && pip uninstall -y opencv-python \
     && pip install --no-cache-dir opencv-python-headless
 
-ENV PYTHONUNBUFFERED=1
 EXPOSE 7860
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-    CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:7860/healthz').status == 200 else 1)"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s \
+    CMD python -c "import urllib.request as r; r.urlopen('http://127.0.0.1:7860/healthz')"
 
-CMD ["uvicorn", "flowcount.web.server:app", "--host", "0.0.0.0", "--port", "7860"]
+ENTRYPOINT ["flowcount-web", "--host", "0.0.0.0", "--port", "7860"]
+# Used when no options are given: nobody who can reach the page may edit the lines.
+CMD ["--read-only"]
