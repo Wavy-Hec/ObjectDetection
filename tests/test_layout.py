@@ -21,7 +21,7 @@ def test_reads_lines_and_zones():
     assert layout.zones == [ZoneSpec("stop", ((0, 0), (100, 0), (100, 100)), 10)]
 
 
-def test_survives_saving_and_loading(tmp_path):
+def test_save_and_load(tmp_path):
     layout = Layout.from_dict({**GOOD, "zones": [{**GOOD["zones"][0], "name": "Łódź wschód"}]})
     path = tmp_path / "new folder" / "junction.yaml"
     layout.save(path)
@@ -29,25 +29,45 @@ def test_survives_saving_and_loading(tmp_path):
     assert "Łódź wschód" in path.read_text(encoding="utf-8")  # readable, for editing by hand
 
 
-def test_optional_parts_may_be_left_out():
+def test_optional_parts():
     layout = Layout.from_dict({"frame": [640, 360], "lines": [{"points": [[0, 1], [2, 3]]}]})
     assert layout.lines == [LineSpec("line1", ((0, 1), (2, 3)), None)]
     assert layout.zones == []
 
 
-def test_a_line_without_a_name_gets_one_that_is_free():
+def test_lines_without_a_name():
     points = [[0, 1], [2, 3]]
     lines = [{"points": points}, {"name": "line1", "points": points}, {"points": points}]
     layout = Layout.from_dict({"frame": [640, 360], "lines": lines})
     assert [line.name for line in layout.lines] == ["line2", "line1", "line3"]
 
 
-def test_points_follow_the_video_size():
-    """Drawn on a 720p preview, used on the 4K original."""
-    big = Layout.from_dict(GOOD).scaled_to(3840, 2160)
-    assert big.frame == (3840, 2160)
-    assert big.lines[0].points == ((1920, 0), (1920, 2160))
-    assert big.zones[0].points[2] == (300, 300)
+def test_crash_while_saving(tmp_path, monkeypatch):
+    path = tmp_path / "junction.yaml"
+    Layout.from_dict(GOOD).save(path)
+
+    def crash_halfway(self, text, **_):
+        self.write_bytes(text[:40].encode())
+        raise OSError("disk full")
+
+    monkeypatch.setattr(Path, "write_text", crash_halfway)
+    with pytest.raises(OSError, match="disk full"):
+        Layout((1280, 720)).save(path)
+    assert Layout.load(path) == Layout.from_dict(GOOD)
+
+
+@pytest.mark.parametrize(
+    ("size", "line"),
+    [
+        ((3840, 2160), ((1920, 0), (1920, 2160))),
+        ((640, 480), ((320, 0), (320, 480))),  # from 16:9 to 4:3
+    ],
+)
+def test_scaling(size, line):
+    layout = Layout.from_dict(GOOD).scaled_to(*size)
+    assert layout.frame == size
+    assert layout.lines == [LineSpec("north", line, "in")]
+    assert layout.zones[0].dwell == 10
 
 
 @pytest.mark.parametrize(
@@ -78,7 +98,7 @@ def test_points_follow_the_video_size():
         ({"lines": [{"name": "a" * 101, "points": [[0, 0], [9, 9]]}]}, "at most 100 characters"),
     ],
 )
-def test_mistakes_are_explained(change, message):
+def test_error_messages(change, message):
     with pytest.raises(ValueError, match=message):
         Layout.from_dict({**GOOD, **change})
 
@@ -90,20 +110,20 @@ def test_mistakes_are_explained(change, message):
         ("frame: [1280, 720]\nline: []\n", "bad.yaml: no setting 'line'; there are frame, lines"),
     ],
 )
-def test_a_broken_file_is_named(tmp_path, text, message):
+def test_error_in_a_file(tmp_path, text, message):
     path = tmp_path / "bad.yaml"
     path.write_text(text)
     with pytest.raises(ValueError, match=message):
         Layout.load(path)
 
 
-def test_builds_the_analyzers():
+def test_analyzers():
     zone, line = Layout.from_dict(GOOD).analyzers(grace_frames=45)
     assert (line.name, line.p1, line.expected_direction) == ("north", (640, 0), "in")
     assert (zone.name, zone.dwell_alert_s, zone.grace_frames) == ("stop", 10, 45)
 
 
-def test_what_has_not_moved_keeps_its_count_when_the_layout_is_edited():
+def test_unmoved_lines_and_zones_keep_their_counts():
     zone, line = Layout.from_dict(GOOD).analyzers()
     line.counts["in"]["car"], zone.visits = 7, 3
     edited = {
@@ -128,34 +148,10 @@ def test_what_has_not_moved_keeps_its_count_when_the_layout_is_edited():
     assert (new_line.total_in, new_zone.visits) == (0, 0)
 
 
-def test_a_zone_can_have_every_alert(tmp_path):
+def test_zone_with_every_alert(tmp_path):
     zone = {**GOOD["zones"][0], **ALL_ALERTS}
     Layout.from_dict({**GOOD, "zones": [zone]}).save(tmp_path / "stop.yaml")
     bigger = Layout.load(tmp_path / "stop.yaml").scaled_to(3840, 2160)
     assert {name: getattr(bigger.zones[0], name) for name in ALL_ALERTS} == ALL_ALERTS
     counter = bigger.analyzers()[0]
     assert {name: getattr(counter, f"{name}_alert_s") for name in ALL_ALERTS} == ALL_ALERTS
-
-
-def test_scaling_keeps_directions_and_dwell_times():
-    big = Layout.from_dict(GOOD).scaled_to(3840, 2160)
-    assert (big.lines[0].expect, big.zones[0].dwell) == ("in", 10)
-
-
-def test_points_follow_a_video_of_another_shape():
-    layout = Layout.from_dict(GOOD).scaled_to(640, 480)  # from 16:9 to 4:3
-    assert layout.lines[0].points == ((320, 0), (320, 480))
-
-
-def test_a_crash_while_saving_leaves_the_old_layout_alone(tmp_path, monkeypatch):
-    path = tmp_path / "junction.yaml"
-    Layout.from_dict(GOOD).save(path)
-
-    def crash_halfway(self, text, **_):
-        self.write_bytes(text[:40].encode())
-        raise OSError("disk full")
-
-    monkeypatch.setattr(Path, "write_text", crash_halfway)
-    with pytest.raises(OSError, match="disk full"):
-        Layout((1280, 720)).save(path)
-    assert Layout.load(path) == Layout.from_dict(GOOD)

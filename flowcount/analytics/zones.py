@@ -4,7 +4,7 @@ A vehicle is inside when the middle of the lower edge of its box is inside, beca
 is about where it touches the road.
 
 A visit goes on when the box jitters across the edge, when the vehicle is hidden for a
-moment, and when the tracker gives it a new number. docs/DESIGN.md has the exact rules.
+moment, and when the tracker gives it a new track id. docs/DESIGN.md has the exact rules.
 
 Times come from ``FrameContext.timestamp``: video time for files, clock time for cameras.
 """
@@ -23,7 +23,7 @@ from .stalls import StallWatch
 from .visits import Visit
 
 # How far outside the edge a vehicle has to be to have left, as a fraction of the shorter
-# side of its box. The same as LINE_MARGIN, for the same reason.
+# side of its box. Boxes jitter, so a vehicle on the edge would go in and out without it.
 EXIT_MARGIN = 0.1
 
 # Two boxes detected at the same time are one vehicle only if this much of one lies inside
@@ -45,7 +45,7 @@ class Zone(Analyzer):
         """
         Args:
             polygon: The corners, three or more, in pixels.
-            name: Label for this zone (used in events and on the picture).
+            name: Label for this zone (used in events and overlay).
             dwell_alert_s: Report anything that stays this many seconds.
             stalled_alert_s: Report a vehicle that stands still for this many seconds.
             intrusion_alert_s: Report a person who is inside for this many seconds.
@@ -88,69 +88,77 @@ class Zone(Analyzer):
         return self._stalls.alert or ("dwell" if "dwell" in reported else None)
 
     def update(self, ctx: FrameContext) -> list[Event]:
-        events = self._follow(ctx)
+        self._first_boxes = {t.id: self._first_boxes.get(t.id, t.bbox) for t in ctx.tracks}
+        events: list[Event] = []
+        for track in ctx.tracks:
+            if not self.classes or track.class_label in self.classes:
+                events += self._follow(track, ctx)
         events += self._check_stays()
         if self.stalled_alert_s is not None:
             events += self._stalls.update(self.name, self.stalled_alert_s, self._open, ctx)
-        return events + self._give_up_on_lost(ctx)
+        return events + self._close_lost(ctx)
 
-    def _follow(self, ctx: FrameContext) -> list[Event]:
-        """Open and close visits, and keep the others up to date."""
-        events: list[Event] = []
-        self._first_boxes = {t.id: self._first_boxes.get(t.id, t.bbox) for t in ctx.tracks}
-        for track in ctx.tracks:
-            if self.classes and track.class_label not in self.classes:
-                continue
-            x1, _, x2, y2 = track.bbox
-            depth = cv2.pointPolygonTest(self._outline, ((x1 + x2) / 2, y2), True)  # pixels
-            detected = track.time_since_update == 0  # and not only predicted
-            visit = next((v for v in self._open if track.id in v.numbers), None)
-            if visit is None:
-                if depth < 0 or not detected:
-                    continue
-                visit = self._already_here(track, ctx)
-                if visit is None:
-                    visit = Visit.start(track, ctx)
-                    self._open.append(visit)
-                    self.visits += 1
-                    events.append(self._event("zone_enter", visit))
+    def _follow(self, track, ctx: FrameContext) -> list[Event]:
+        """Open, continue or close the visit that a track belongs to."""
+        events = []
+        visit = next((v for v in self._open if track.id in v.track_ids), None)
+        if visit is None:
+            if track.time_since_update > 0 or self._depth(track) < 0:
+                return []  # outside, or only predicted to be inside
+            visit = self._find_by_place(track, ctx)
+        if visit is None:
+            visit = Visit.start(track, ctx)
+            self._open.append(visit)
+            self.visits += 1
+            events.append(self._event("zone_enter", visit))
 
-            is_outside = depth < -EXIT_MARGIN * box_size(track)
-            has_left = is_outside and detected and is_elsewhere(track.bbox, visit.place)
-            visit.see(track, ctx)
-            if has_left:
-                del visit.numbers[track.id]
-                # If this was one of two boxes on a vehicle, the other one may still be here.
-                seen_lately = ctx.frame_index - self.grace_frames
-                if not any(frame >= seen_lately for frame in visit.numbers.values()):
-                    events += self._leave(visit)
+        has_left = self._has_left(track, visit)
+        visit.update(track, ctx)
+        if has_left:
+            del visit.track_ids[track.id]
+            # If YOLO drew two boxes on this vehicle, the other one may still be inside.
+            oldest = ctx.frame_index - self.grace_frames
+            if all(last_frame < oldest for last_frame in visit.track_ids.values()):
+                events += self._leave(visit)
         return events
 
-    def _already_here(self, track, ctx: FrameContext) -> Visit | None:
-        """Find the open visit that a vehicle with a new number belongs to, if there is one.
+    def _depth(self, track) -> float:
+        """Pixels from the zone's edge to where the vehicle is. Negative outside the zone."""
+        x1, _, x2, y2 = track.bbox
+        return cv2.pointPolygonTest(self._outline, ((x1 + x2) / 2, y2), True)
 
-        The tracker can lose a parked vehicle and give it a new number, or YOLO can draw a
-        second box on it. In both cases a new number appears where a vehicle already is.
-        This compares the first box with that number, which may lie just outside the zone:
-        if a car is half hidden, YOLO finds only its roof.
+    def _has_left(self, track, visit: Visit) -> bool:
+        """True if YOLO detected the vehicle outside, and away from where it stood."""
+        return (
+            track.time_since_update == 0
+            and self._depth(track) < -EXIT_MARGIN * box_size(track)
+            and is_elsewhere(track.bbox, visit.place)
+        )
+
+    def _find_by_place(self, track, ctx: FrameContext) -> Visit | None:
+        """Find the open visit that a vehicle with a new track id belongs to, if there is one.
+
+        The tracker can lose a parked vehicle and give it a new id, or YOLO can draw a second
+        box on it. In both cases a new id appears where a vehicle already is. This compares
+        the first box with that id, which may lie just outside the zone: if a car is half
+        hidden, YOLO finds only its roof.
         """
-        first = self._first_boxes[track.id]
+        first_box = self._first_boxes[track.id]
         is_person = track.class_label == "person"  # a driver who gets out is a separate visit
-        others = [
+        candidates = [
             visit
             for visit in self._open
             if visit.first_frame < ctx.frame_index and (visit.class_label == "person") == is_person
         ]
-        if not others:
+        best = max(candidates, key=lambda visit: visit.overlap(first_box), default=None)
+        if best is None:
             return None
-        best = max(others, key=lambda visit: visit.shares_place(first))
 
-        detected_now = {t.id for t in ctx.tracks if t.time_since_update == 0}
-        both_detected = not detected_now.isdisjoint(best.numbers)
-        # YOLO may see a truck and its trailer as two.
-        has_trailer = not {"truck", "bus"}.isdisjoint((track.class_label, best.class_label))
-        needed = SAME_VEHICLE if both_detected and not has_trailer else SAME_PLACE
-        return best if best.shares_place(first) >= needed else None
+        both_detected = any(t.id in best.track_ids and t.time_since_update == 0 for t in ctx.tracks)
+        # YOLO may see a truck and its trailer as two vehicles.
+        may_have_trailer = {track.class_label, best.class_label} & {"truck", "bus"}
+        needed = SAME_VEHICLE if both_detected and not may_have_trailer else SAME_PLACE
+        return best if best.overlap(first_box) >= needed else None
 
     def _check_stays(self) -> list[Event]:
         """The ``dwell`` and ``intrusion`` alerts, once per visit."""
@@ -165,13 +173,13 @@ class Zone(Analyzer):
                     events.append(self._event(alert, visit))
         return events
 
-    def _give_up_on_lost(self, ctx: FrameContext) -> list[Event]:
+    def _close_lost(self, ctx: FrameContext) -> list[Event]:
         """Close the visits of vehicles that haven't been seen for too long."""
         lost = [
             visit
             for visit in self._open
             if ctx.frame_index - visit.last_frame > self.grace_frames
-            and ctx.timestamp - visit.last_seen > visit.may_be_hidden_for
+            and ctx.timestamp - visit.last_seen > visit.max_hidden_s
         ]
         return [event for visit in lost for event in self._leave(visit)]
 
@@ -194,8 +202,9 @@ class Zone(Analyzer):
         data: dict = {"zone": self.name}
         if kind != "zone_enter":
             data["dwell_s"] = round(visit.stay, 2)
-        number, label = visit.track_id, visit.class_label
-        return Event(kind, number, label, visit.last_frame, visit.last_seen, data)
+        return Event(
+            kind, visit.track_id, visit.class_label, visit.last_frame, visit.last_seen, data
+        )
 
     def report(self) -> str:
         visits = "visit" if self.visits == 1 else "visits"

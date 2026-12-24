@@ -1,55 +1,15 @@
 """Stand-ins shared by the tests, so that nothing needs YOLO or a camera."""
 
-from dataclasses import dataclass, field
-
 import cv2
 import numpy as np
 import pytest
 
-from flowcount.analytics import FrameContext
 from flowcount.detector import Detection
 from flowcount.video_writer import VideoWriter
 
 
-@dataclass
-class FakeTrack:
-    """A Track, as far as the counters can tell."""
-
-    id: int
-    bbox: list[float]
-    class_label: str = "person"
-    velocity: tuple[float, float] = (0.0, 0.0)
-    history: list[tuple[float, float]] = field(default_factory=list)
-    age: int = 0
-    confidence: float = 0.9
-    time_since_update: int = 0
-
-    def get_center(self):
-        x1, y1, x2, y2 = self.bbox
-        return ((x1 + x2) / 2.0, (y1 + y2) / 2.0)
-
-    def get_speed(self):
-        return (self.velocity[0] ** 2 + self.velocity[1] ** 2) ** 0.5
-
-
-@pytest.fixture
-def make_track():
-    def _make(track_id, bbox, class_label="person", velocity=(0.0, 0.0), **more):
-        return FakeTrack(track_id, list(bbox), class_label, velocity, **more)
-
-    return _make
-
-
-@pytest.fixture
-def make_ctx():
-    def _make(tracks, frame_index=1, timestamp=0.0, frame=None):
-        return FrameContext(tracks, frame_index, timestamp, frame)
-
-    return _make
-
-
 class BlobDetector:
-    """Finds bright rectangles: enough of a "YOLO" for the ``road_video``."""
+    """Finds bright rectangles. That is enough for the ``road_video``."""
 
     model_name = "blobs"
 

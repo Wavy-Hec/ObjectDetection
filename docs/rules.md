@@ -117,6 +117,7 @@ These are for `--learn-layout`.
 - A `stalled` alert ends when nothing has stood in that place for 10 seconds
   (`LONGEST_HIDDEN_S`). A `congestion` alert ends when fewer than three vehicles have stood
   still for as long. Until then, no other vehicle in the zone is reported as stalled.
+- If the video ends while an alert is on, there is no `_clear` event.
 - If the zone has several alerts at once, the picture and the dashboard show the most urgent
   one: `intrusion`, then `stalled`, `congestion` and `dwell`.
 - The log and the list in the dashboard don't show `dwell_clear` and `intrusion_clear`, because
@@ -160,7 +161,7 @@ These are for `--learn-layout`.
 - The frames per second on the screen are the average of the last 30 frames.
 - The heatmap shows the square root of the time. A place with half the heat of the hottest one
   was occupied for a quarter of its time. Each vehicle adds a spot with a radius of 3% of the
-  width of the picture.
+  width of the picture. Where the color is full, it covers 75% of the frame behind it.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -168,6 +169,8 @@ These are for `--learn-layout`.
 | `ALERT_FLASH_FRAMES` | 30 | Frames a line stays red after a wrong-way driver |
 | `HISTORY_LENGTH` | 60 | Positions remembered for each vehicle. `--trails` draws the last 40 |
 | `GRID_WIDTH` | 320 | Columns of the grid the heatmap adds up on |
+| `BACKGROUND_BRIGHTNESS` | 0.6 | Brightness of the gray frame behind the heatmap. 1 would leave it as it is |
+| `FULL_COLOR_HEAT` | 0.625 | Places with at least this heat get the full color. The hottest place has 1 |
 | `WIDTH` | 1800 | Pixels in one row of a strip |
 | `MIN_WIDTH` | 400 | The same, for a very short video |
 | `HEIGHT` | 170 | Height of the traffic in a row, in pixels |
@@ -199,7 +202,7 @@ These are for `--learn-layout`.
   twice.
 - A sign stays red for 8 seconds after a wrong-way driver.
 - The chart of a camera shows at least the last 15 minutes.
-- A line or zone has to be in the picture at least partly. Its name can have 100 characters.
+- A line or zone has to be in the picture at least partly.
 - If YOLO fails on a frame, that frame is skipped. A video then ends with an error message,
   because its counts are incomplete.
 - If the computer's clock is set back, crossings are added to the latest column of the chart until
@@ -222,3 +225,5 @@ These are for `--learn-layout`.
 | `MAX_VIDEO_COLUMNS` | 20 | Most columns in the chart of a video, unless it is longer than 20 hours |
 | `CAMERA_COLUMN_S` | 60 | The length for a camera |
 | `COLUMNS_KEPT` | 60 | Columns in the chart |
+| `MAX_NAME_LENGTH` | 100 | Characters in the name of a line or zone |
+| `LARGEST_NUMBER` | 1000000 | Coordinates and seconds in a layout have to be smaller than this |

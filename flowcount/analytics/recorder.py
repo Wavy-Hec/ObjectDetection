@@ -1,7 +1,7 @@
 """Saves a short video clip around each event.
 
-The last few seconds are always kept in memory, so a clip starts shortly before
-the event that triggered it. Events close together share one clip.
+The last few seconds are always kept in memory, so a clip can start shortly before
+its event. Events close together share one clip.
 """
 
 from __future__ import annotations
@@ -23,8 +23,8 @@ logger = logging.getLogger(__name__)
 
 
 class EventClipRecorder:
-    # Clips are shrunk to this width. It keeps the seconds held in memory small:
-    # about 170 MB at 30 fps, where a 4K camera would need 1.5 GB.
+    # Clips are shrunk to this width, because two seconds are always kept in memory. At
+    # 30 fps that is about 170 MB. In 4K it would be 1.5 GB.
     MAX_WIDTH = 1280
 
     # On a busy road one event follows another. Start a new clip after this long.
@@ -43,7 +43,7 @@ class EventClipRecorder:
             fps: Frame rate of the saved clips.
             before_s: Seconds to include before the event.
             after_s: Seconds to include after it.
-            only: Kinds of event worth a clip, e.g. ``ALERTS``. None means all.
+            only: Kinds of event that get a clip, e.g. ``ALERTS`` (None = all).
         """
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
@@ -57,46 +57,52 @@ class EventClipRecorder:
         self._event_at = 0.0
 
     def process(self, frame: np.ndarray, events: list[Event], timestamp: float) -> None:
-        """Feed every frame here, with the events that happened in it."""
-        height, width = frame.shape[:2]
-        if width > self.MAX_WIDTH:
-            # Even sizes: video codecs want them.
-            size = (self.MAX_WIDTH, round(height * self.MAX_WIDTH / width / 2) * 2)
-            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
-        else:
-            frame = frame.copy()
-
-        trigger = next((e for e in events if self.only is None or e.kind in self.only), None)
-        if trigger is not None:
+        """Call this for every frame, with the events that happened in it."""
+        frame = self._shrink(frame)
+        event = next((e for e in events if self.only is None or e.kind in self.only), None)
+        if event is not None:
             self._event_at = timestamp
             if self._writer is not None and self._writer.seconds > self.MAX_CLIP_S:
                 self._finish_clip()
             if self._writer is None:
-                self._writer = self._start_clip(trigger, frame)
-                for then, earlier in self._recent:
-                    self._writer.write(earlier, then)
-                self._recent.clear()
+                self._start_clip(event, frame)
 
-        if self._writer is not None:
+        if self._writer is None:
+            self._recent.append((timestamp, frame))
+            # Below 0, the computer's clock was set back.
+            while not 0 <= timestamp - self._recent[0][0] <= self.before_s:
+                self._recent.popleft()
+        else:
             self._writer.write(frame, timestamp)
             if not 0 <= timestamp - self._event_at < self.after_s:
                 self._finish_clip()
-        else:
-            self._recent.append((timestamp, frame))
-            # Below 0: the computer's clock was set back.
-            while not 0 <= timestamp - self._recent[0][0] <= self.before_s:
-                self._recent.popleft()
 
-    def _start_clip(self, event: Event, frame: np.ndarray) -> VideoWriter:
-        """Name it after the moment and the event, so no run overwrites another's clips."""
+    def _shrink(self, frame: np.ndarray) -> np.ndarray:
+        """A copy of the frame that is at most MAX_WIDTH wide."""
+        height, width = frame.shape[:2]
+        if width <= self.MAX_WIDTH:
+            return frame.copy()
+        new_height = round(height * self.MAX_WIDTH / width / 2) * 2  # codecs need even sizes
+        return cv2.resize(frame, (self.MAX_WIDTH, new_height), interpolation=cv2.INTER_AREA)
+
+    def _start_clip(self, event: Event, frame: np.ndarray) -> None:
+        """Start a clip with the frames before the event."""
+        size = (frame.shape[1], frame.shape[0])
+        self._writer = VideoWriter(self._new_path(event), self.fps, size)
+        for timestamp, earlier in self._recent:
+            self._writer.write(earlier, timestamp)
+        self._recent.clear()
+
+    def _new_path(self, event: Event) -> Path:
+        """A name with the time and the event that no file has yet."""
         what = f"{event.kind}_{event.class_label}_{event.track_id}"
         name = f"{time.strftime('%Y%m%d_%H%M%S')}_{re.sub(r'[^A-Za-z0-9]+', '_', what)}"
         path = self.out_dir / f"{name}.mp4"
-        copies = 2
+        number = 2
         while path.exists():
-            path = self.out_dir / f"{name}_{copies}.mp4"
-            copies += 1
-        return VideoWriter(path, self.fps, (frame.shape[1], frame.shape[0]))
+            path = self.out_dir / f"{name}_{number}.mp4"
+            number += 1
+        return path
 
     def _finish_clip(self) -> None:
         if self._writer is not None:

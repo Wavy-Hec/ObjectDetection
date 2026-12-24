@@ -20,7 +20,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .analytics.base import Analyzer, Event, FrameContext, box_size, save_picture
+from .analytics.base import Analyzer, Event, FrameContext, box_size
+from .files import save_picture
 from .layout import Layout, LineSpec
 from .visualization import Canvas, inward_angle
 

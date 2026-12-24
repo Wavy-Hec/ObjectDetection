@@ -20,11 +20,11 @@ LINE_MARGIN = 0.1
 
 
 class LineCrossingCounter(Analyzer):
-    # Forget a vehicle this many frames after it was last seen, to keep memory
-    # small. Layout makes it longer if the tracker's max_age is.
+    # Forget a vehicle this many frames after it was last seen, so that memory use stays
+    # constant. Layout makes it longer if the tracker's max_age is.
     FORGET_AFTER_FRAMES = 300
 
-    # How long the overlay stays red after a wrong-way crossing.
+    # How long the line stays red after a wrong-way crossing.
     ALERT_FLASH_FRAMES = 30
 
     def __init__(
@@ -37,17 +37,17 @@ class LineCrossingCounter(Analyzer):
     ):
         """
         Args:
-            p1, p2: Endpoints of the counting line (image coordinates). Standing
-                at p1 and looking at p2, "in" is the right-hand side. Swap the
-                two points to swap "in" and "out".
+            p1, p2: Endpoints of the counting line, in pixels. Standing at p1
+                and looking at p2, "in" is the right-hand side. Swap the two
+                points to swap "in" and "out".
             name: Label for this line (used in events and overlay).
-            classes: Restrict counting to these class labels (None = all).
-            expected_direction: "in" or "out". Crossings in the opposite
-                direction additionally emit a ``wrong_way`` event and turn the
-                drawn line red for a moment.
+            classes: Count only these class labels (None = all).
+            expected_direction: "in" or "out". A crossing in the opposite
+                direction also returns a ``wrong_way`` event, and the line
+                is drawn in red for a moment.
         """
         if expected_direction not in (None, "in", "out"):
-            raise ValueError("expected_direction must be 'in', 'out', or None")
+            raise ValueError("expected_direction must be 'in', 'out' or None")
         self.p1 = (float(p1[0]), float(p1[1]))
         self.p2 = (float(p2[0]), float(p2[1]))
         if self.p1 == self.p2:
@@ -55,13 +55,13 @@ class LineCrossingCounter(Analyzer):
         self.name = name
         self.classes = classes
         self.expected_direction = expected_direction
-        # counts[direction][class_label] = n
+        # direction -> class label -> number of vehicles
         self.counts: dict[str, dict[str, int]] = {"in": defaultdict(int), "out": defaultdict(int)}
         self.wrong_way = 0
-        # track_id -> (center, side) when it was first seen, then whenever it is past the margin
+        # track id -> (center, side) when it was last past the margin, or when it was first seen
         self._last_clear: dict[int, tuple[Point, str]] = {}
-        self._last_seen: dict[int, int] = {}  # track_id -> frame_index
-        self._counted: dict[int, list[float]] = {}  # track_id -> its box when it was counted
+        self._last_seen: dict[int, int] = {}  # track id -> frame index
+        self._counted: dict[int, list[float]] = {}  # track id -> its box when it was counted
         self.forget_after = self.FORGET_AFTER_FRAMES
         self._alert_until_frame = -1
         self._frame_index = 0
@@ -76,7 +76,7 @@ class LineCrossingCounter(Analyzer):
         return sum(self.counts["out"].values())
 
     def signed_distance(self, point: Point) -> float:
-        """Pixels from the (infinitely extended) line; positive on the "in" side."""
+        """Pixels from the line, as if it had no ends. Positive on the "in" side."""
         length = float(np.hypot(self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]))
         return orient(self.p1, self.p2, point) / length
 
@@ -100,12 +100,15 @@ class LineCrossingCounter(Analyzer):
                 self._alert_until_frame = ctx.frame_index + self.ALERT_FLASH_FRAMES
                 events.append(self._event("wrong_way", track, side, ctx))
 
-        for tid, seen in list(self._last_seen.items()):
-            if ctx.frame_index - seen > self.forget_after:
-                del self._last_seen[tid]
-                self._last_clear.pop(tid, None)
-                self._counted.pop(tid, None)
+        self._forget_old(ctx.frame_index)
         return events
+
+    def _forget_old(self, frame_index: int) -> None:
+        for track_id, last_seen in list(self._last_seen.items()):
+            if frame_index - last_seen > self.forget_after:
+                del self._last_seen[track_id]
+                self._last_clear.pop(track_id, None)
+                self._counted.pop(track_id, None)
 
     def _crossed_to(self, track, ctx: FrameContext) -> str | None:
         """The side a vehicle has just crossed to, "in" or "out", or None if it hasn't."""
@@ -121,8 +124,8 @@ class LineCrossingCounter(Analyzer):
             self._last_clear[track.id] = (origin, "in" if offset > 0 else "out")
         old_center, old_side = self._last_clear[track.id]
 
-        # One that was counted already has to move away before it can be counted again. Until
-        # then, its box only jumps because something hides a part of it.
+        # A counted vehicle has to move away before it can be counted again. Until then, its
+        # box only jumps to the other side because something hides a part of it.
         if track.id in self._counted:
             is_off_the_line = abs(distance) >= self._reach(track)
             if is_off_the_line and is_elsewhere(track.bbox, self._counted[track.id]):
@@ -149,11 +152,11 @@ class LineCrossingCounter(Analyzer):
         return ((x2 - x1) * down + (y2 - y1) * across) / 2 / float(np.hypot(across, down))
 
     def _where_it_came_from(self, track, ctx: FrameContext) -> Point:
-        """Where a vehicle was before this line first saw it.
+        """Where a vehicle was when it was first detected.
 
         The tracker shows a vehicle only after a few detections, and a fast one can cross in
-        that time. So this goes back to where it was first detected, unless the line is newer
-        than the vehicle because it was just drawn in the dashboard.
+        that time. If the line is newer than the vehicle, because it was just drawn in the
+        dashboard, this is where the vehicle is now.
         """
         first_frame = ctx.frame_index - track.age
         if track.history and first_frame >= self._first_frame:
@@ -171,14 +174,12 @@ class LineCrossingCounter(Analyzer):
         )
 
     def report(self) -> str:
-        """A small table: one row per class, then the total."""
+        """A table with one row per class, and the total."""
         labels = sorted({*self.counts["in"], *self.counts["out"]})
         rows = [(label, self.counts["in"][label], self.counts["out"][label]) for label in labels]
+        rows.append(("total", self.total_in, self.total_out))
         lines = [f"{self.name:<20}{'in':>7}{'out':>7}"]
-        lines += [
-            f"  {name:<18}{ins:>7,}{outs:>7,}"
-            for name, ins, outs in [*rows, ("total", self.total_in, self.total_out)]
-        ]
+        lines += [f"  {name:<18}{ins:>7,}{outs:>7,}" for name, ins, outs in rows]
         if self.expected_direction:
             lines.append(f"  {'wrong way':<18}{self.wrong_way:>7,}")
         return "\n".join(lines)

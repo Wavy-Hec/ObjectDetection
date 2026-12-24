@@ -1,4 +1,4 @@
-"""Sends alerts to a web address, for example to a chat or to a program of your own."""
+"""Sends alerts to a web address, for example a chat or a program of your own."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """Python would follow one without the alert in it, and report that all went well."""
+    """Makes a redirect an error. Python would follow it without the alert."""
 
     def redirect_request(self, *_):
         return None
@@ -25,30 +25,30 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 class AlertWebhook:
     """POSTs every alert as JSON, and another message when it is over.
 
-    That happens on a thread of its own, because a slow server must not hold up the
-    counting. The command line and the dashboard use this like an exporter.
+    This happens on a thread of its own, so that a slow server doesn't hold up the
+    counting. It has the same methods as an exporter.
     """
 
-    # Seconds to wait before each try. After the last one, an alert is given up.
+    # Seconds to wait before each try. If the last one fails too, the alert is dropped.
     PAUSES_S = (0, 2, 10)
 
     # Seconds to wait for an answer.
     TIMEOUT_S = 5
 
-    # If this many are waiting, the server is down, and more are dropped.
+    # If this many alerts are waiting, new ones are dropped.
     MAX_WAITING = 100
 
-    # At the end, seconds to wait for alerts that haven't been sent yet.
+    # Seconds to wait at the end for alerts that haven't been sent yet.
     LAST_CHANCE_S = 10
 
-    files: tuple = ()  # it doesn't save any
+    files: tuple = ()  # an exporter lists the files it writes here
 
     def __init__(self, url: str, source: str = ""):
         if not url.lower().startswith(("http://", "https://")):
             raise ValueError(f"cannot send alerts to {url!r}: it has to start with https://")
         self.url = url
         self.source = source
-        self.host = urlsplit(url).hostname  # for messages, because the rest may hold a password
+        self.host = urlsplit(url).hostname  # for the log: the full URL may contain a password
         self._open = urllib.request.build_opener(_NoRedirects).open
         self._waiting: queue.Queue[dict] = queue.Queue(self.MAX_WAITING)
         self._closing = False
@@ -74,7 +74,7 @@ class AlertWebhook:
             logger.error("%d alerts could not be sent to %s", left, self.host)
 
     def discard(self) -> None:
-        """What was sent can't be taken back, so there is nothing more to do."""
+        """The same as close(), because sent alerts can't be taken back."""
         self.close()
 
     def _message(self, event: Event) -> dict:
@@ -84,7 +84,7 @@ class AlertWebhook:
             "kind": event.kind,
             "where": event.data.get("line") or event.data.get("zone"),
             "source": self.source,
-            "timestamp": event.timestamp,
+            "timestamp": round(event.timestamp, 3),
             "frame_index": event.frame_index,
             "track_id": event.track_id,
             "class_label": event.class_label,
@@ -103,13 +103,12 @@ class AlertWebhook:
     def _send(self, message: dict) -> None:
         body = json.dumps(message).encode()
         headers = {"Content-Type": "application/json"}
+        request = urllib.request.Request(self.url, body, headers, method="POST")
         problem: Exception | None = None
         for pause in self.PAUSES_S:
             time.sleep(pause)
             try:
-                self._post(
-                    urllib.request.Request(self.url, body, headers, method="POST"), self.TIMEOUT_S
-                )
+                self._post(request, self.TIMEOUT_S)
                 return
             except (OSError, ValueError) as error:  # no network, no answer, or a refusal
                 problem = error
