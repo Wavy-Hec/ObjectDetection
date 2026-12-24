@@ -78,6 +78,20 @@ On the same 11 recordings, 945 of the 980 vehicles that drive through the pictur
 FlowCount counts if you don't give it a line. At the proposed lines, it counted 923 of 957
 crossings, and 15 too many.
 
+### Alerts
+
+This is `--stalled` (after 10 seconds) with a zone over the whole picture. Each alert was compared
+with the video:
+
+| Recording | Length | Alerts | Right |
+|---|---|---|---|
+| I-580, the longer recording the sample clip is from | 13 minutes | 1, the pickup on the shoulder | 1 |
+| A42 | 15 seconds | 1, the queue on the shoulder | 1 |
+| Five clips from [CDnet 2014](https://www.cv-foundation.org/openaccess/content_cvpr_workshops_2014/W12/html/Wang_CDnet_2014_An_2014_CVPR_paper.html): `abandonedBox`, `parking`, `streetLight`, `tramstop` and `winterDriveway` | 9 minutes | 7, for cars at a light and parked cars | 7 |
+
+This only shows that there were no false alarms. Vehicles that should have been reported and
+weren't are not in it.
+
 ## Speed
 
 `scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
