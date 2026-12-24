@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
-from ..boxes import shared_area
+from ..boxes import SAME_PLACE, share_inside, share_of_smaller
 from .base import Event, FrameContext, Point
 from .visits import Moment
 
@@ -31,12 +31,16 @@ NEW_FRAMES = 3
 # How much a color has to change, from 0 to 255, before a place looks different.
 CHANGED = 25
 
-# How much most of a thing has to differ from the road. The shadow of a cloud stays below that. So
-# does a gray thing on gray asphalt, which is then missed.
+# How much most of a thing has to differ from the road. A faint shadow stays below that. So does a
+# gray thing on gray asphalt, which is then missed.
 FAINTEST = 50
 
 # A thing has to contain a square of this many pixels. In a video 1920 wide that is 15 pixels.
 SMALLEST = 5
+
+# A change that covers more than this share of the picture is the light, for example when the sun
+# comes out.
+LARGEST = 0.05
 
 # When something is put down, the outline of its place gets clearer by this factor. When it is
 # taken away, it gets less clear.
@@ -58,6 +62,23 @@ class RoadWatch:
         self._polygon = np.array(polygon, dtype=float)
         self._found = 0
         self._next_look = 0.0  # Moment.seconds
+        self._size: tuple[int, ...] = ()  # height and width of the video
+
+    def _start(self, height: int, width: int) -> None:
+        """Set up everything that depends on the size of the video."""
+        self._size = height, width
+        self._scale = min(1.0, LOOK_WIDTH / width)
+        self._largest = LARGEST * height * width * self._scale**2
+        polygon = self._polygon * self._scale
+        # Some space around the zone, because a thing at its edge has an outline, too.
+        ends = np.array([polygon.min(axis=0) - SMALLEST, polygon.max(axis=0) + SMALLEST])
+        ends = ends.clip(0, [width * self._scale, height * self._scale]).astype(int)
+        (self._left, self._top), (right, bottom) = ends
+        self._part = np.s_[self._top : bottom, self._left : right]
+        inside = np.zeros((bottom - self._top, right - self._left), np.uint8)
+        corners = (polygon - [self._left, self._top]).round().astype(np.int32)
+        self._inside = np.asarray(cv2.fillPoly(inside, [corners], 1)) > 0
+
         self._frames: deque[np.ndarray] = deque(maxlen=FRAMES)
         self._new_frames = 0
         # Pictures of the road, the oldest first. That one has no frames in common with a new one.
@@ -68,41 +89,44 @@ class RoadWatch:
         if ctx.frame is None or now.seconds < self._next_look:
             return []
         self._next_look = now.seconds + 2 * seconds / FRAMES
-        frame, scale, corner = self._cut_out(ctx)
-        if self._frames and self._frames[-1].shape != frame.shape:  # the video has another size
-            self._frames.clear()
-            self._roads.clear()
-        self._frames.append(frame)
+        if ctx.frame.shape[:2] != self._size:
+            self._start(*ctx.frame.shape[:2])
+        self._frames.append(self._look(ctx.frame, ctx.tracks))
         self._new_frames += 1
         if len(self._frames) < FRAMES or self._new_frames < NEW_FRAMES:
             return []
 
         self._new_frames = 0
         road = np.median(self._frames, axis=0).astype(np.uint8)
-        inside = np.zeros(road.shape[:2], np.uint8)
-        polygon = (self._polygon * scale - corner).round().astype(np.int32)
-        cv2.fillPoly(inside, [polygon], 1)
-        changes = find_changes(self._roads[0], road, inside > 0) if self._roads else []
-        self._roads.append(road)
-
         events = []
-        for (x, y, w, h), is_new in changes:
-            left, top = corner
-            box = [v / scale for v in (left + x, top + y, left + x + w, top + y + h)]
-            known = [thing for thing in self.things if shared_area(thing.box, box) > 0]
-            if is_new and not known:
-                self._found += 1
-                data = {"zone": zone, "dwell_s": seconds, "box": [round(v) for v in box]}
-                event = Event("debris", self._found, "object", ctx.frame_index, ctx.timestamp, data)
-                self.things.append(Thing(event, box, now.seconds - seconds))
-                events.append(event)
-            elif not is_new:
-                # It has been gone for as long as it takes to notice something new.
-                events += [self._end(thing, now, now.seconds - seconds) for thing in known]
+        if self._roads:
+            for place, is_new in find_changes(self._roads[0], road, self._inside, self._largest):
+                box = self._in_the_video(place)
+                if is_new:
+                    events += self._put_down(zone, seconds, box, now)
+                else:
+                    events += self._take_away(seconds, box, now)
+        self._roads.append(road)
         return events
 
+    def _put_down(self, zone: str, seconds: float, box: list[float], now: Moment) -> list[Event]:
+        """Report a new thing, unless the box is only a part of a known one."""
+        if any(share_of_smaller(thing.box, box) >= SAME_PLACE for thing in self.things):
+            return []
+        self._found += 1
+        data = {"zone": zone, "dwell_s": seconds, "box": [round(v) for v in box]}
+        event = Event("debris", self._found, "object", now.frame_index, now.timestamp, data)
+        self.things.append(Thing(event, box, now.seconds - seconds))
+        return [event]
+
+    def _take_away(self, seconds: float, box: list[float], now: Moment) -> list[Event]:
+        """End the alerts about the things that were in this box."""
+        gone = [thing for thing in self.things if share_inside(thing.box, box) >= SAME_PLACE]
+        # The road looks empty again only some time after they were taken away.
+        return [self._end(thing, now, now.seconds - seconds) for thing in gone]
+
     def end_all(self, now: Moment) -> list[Event]:
-        """End the alerts that are on, because nobody watches for them any more."""
+        """End all alerts, for when they are switched off or the zone is removed."""
         return [self._end(thing, now, now.seconds) for thing in list(self.things)]
 
     def _end(self, thing: Thing, now: Moment, until: float) -> Event:
@@ -112,33 +136,34 @@ class RoadWatch:
         number, label = thing.event.track_id, thing.event.class_label
         return Event("debris_clear", number, label, now.frame_index, now.timestamp, data)
 
-    def _cut_out(self, ctx: FrameContext) -> tuple[np.ndarray, float, np.ndarray]:
-        """The part of the frame around the zone, shrunk, and with the road under every vehicle.
-
-        Also returns how much it was shrunk, and where its upper left corner is.
-        """
-        assert ctx.frame is not None
-        height, width = ctx.frame.shape[:2]
-        scale = min(1.0, LOOK_WIDTH / width)
-        small = cv2.resize(ctx.frame, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        ends = np.array([self._polygon.min(axis=0), self._polygon.max(axis=0)]) * scale
-        ends += [[-SMALLEST], [SMALLEST]]  # a thing at the edge has an outline, too
-        (left, top), (right, bottom) = ends.clip(0, small.shape[1::-1]).astype(int)
-        part = small[top:bottom, left:right].copy()
-        if self._roads and self._roads[-1].shape == part.shape:
-            for track in ctx.tracks:
-                x1, y1, x2, y2 = np.array(track.bbox) * scale - [left, top, left, top]
-                hidden = np.s_[
-                    max(0, int(y1)) : max(0, round(y2)), max(0, int(x1)) : max(0, round(x2))
-                ]
+    def _look(self, frame: np.ndarray, tracks: Sequence) -> np.ndarray:
+        """The part of the frame around the zone, shrunk, and with the road under every vehicle."""
+        shrink = self._scale
+        small = cv2.resize(frame, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
+        part = small[self._part].copy()
+        if self._roads:
+            corner = [self._left, self._top] * 2
+            for track in tracks:
+                x1, y1, x2, y2 = (np.array(track.bbox) * shrink - corner).round().astype(int)
+                hidden = np.s_[max(0, y1) : max(0, y2), max(0, x1) : max(0, x2)]
                 part[hidden] = self._roads[-1][hidden]
-        return part, scale, np.array([left, top])
+        return part
+
+    def _in_the_video(self, place: tuple[int, int, int, int]) -> list[float]:
+        """The box of a place, in pixels of the video."""
+        x, y, w, h = place
+        left, top = self._left + x, self._top + y
+        return [v / self._scale for v in (left, top, left + w, top + h)]
 
 
-def find_changes(before: np.ndarray, after: np.ndarray, inside: np.ndarray) -> list[tuple]:
-    """Where something was put down (True) or taken away (False), as [((x, y, w, h), True), ...].
+def find_changes(
+    before: np.ndarray, after: np.ndarray, inside: np.ndarray, largest: float
+) -> list[tuple[tuple[int, int, int, int], bool]]:
+    """Where something was put down (True) or taken away (False): [((x, y, w, h), True), ...].
 
-    ``inside`` is True in the zone. A change has to be there with at least half of its pixels.
+    Args:
+        inside: True in the zone. At least half of a thing has to be there.
+        largest: Leave out changes with more pixels than this.
     """
     change = cv2.absdiff(after, before).max(axis=2)
     changed = np.where(change > CHANGED, 1, 0).astype(np.uint8)
@@ -148,9 +173,11 @@ def find_changes(before: np.ndarray, after: np.ndarray, inside: np.ndarray) -> l
     _, places, sizes, _ = cv2.connectedComponentsWithStats(changed)
 
     found = []
-    for number, (x, y, w, h, _) in enumerate(sizes[1:], start=1):  # 0 is where nothing changed
+    for number, (x, y, w, h, area) in enumerate(sizes[1:], start=1):  # 0 is all the rest
         near = np.s_[max(0, y - 2) : y + h + 2, max(0, x - 2) : x + w + 2]
         place = places[near] == number
+        if area > largest or place.all():  # it is the light
+            continue
         if inside[near][place].mean() < 0.5 or np.median(change[near][place]) < FAINTEST:
             continue
         clearer = outline(after[near], place) / max(1.0, outline(before[near], place))

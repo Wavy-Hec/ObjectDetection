@@ -119,15 +119,16 @@ flowcount --input rtsp://192.168.1.20/stream --live --no-display \
 ```
 
 `--debris` reports a box, a tire or a lost load after it has been lying in the zone for 30 seconds,
-and again when it is gone. YOLO isn't needed for that, because this compares what the road looks
-like with what it looked like a minute before.
+and again when it is gone. YOLO doesn't have to know the thing, because this compares what the road
+looks like with what it looked like a minute before.
 
 - Draw the zone around the road only. Trees and clouds look different all the time.
 - Nothing is reported in the first minute, because FlowCount first has to learn what the road looks
-  like. What lies there at the start belongs to the road.
+  like. What lies there in the first 30 seconds belongs to the road.
 - It misses small things and gray things. In a video 1920 pixels wide, they should be at least 15
   pixels wide and high.
-- With a shorter time, such as `--debris 10`, there are more false alerts.
+- With a shorter time, such as `--debris 10`, there are more false alerts. A dark shadow that falls
+  on the road and stays can cause one, too.
 
 There were only a few recordings to [test it](benchmarks.md#things-on-the-road) with.
 

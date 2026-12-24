@@ -33,7 +33,8 @@ The predictions come from a small Kalman filter (`motion.py`). It estimates the 
 size and speed of the box, and how uncertain that estimate is. Each new detection corrects
 it: a lot if it is uncertain, a little if not. For that, the filter has to know how exact YOLO is.
 On the [labeled recordings](benchmarks.md#on-labeled-traffic), the middle of a detected box is
-usually off by 3 to 4% of its size. The filter uses 3%.
+usually off by 3 to 4% of its size, and its width and height by 5 to 7%. The filter uses 3% for all
+of them. Twice as much makes little difference.
 
 Several things could give one vehicle two numbers, and so two counts:
 
@@ -169,12 +170,17 @@ pictures instead (`analytics/debris.py`):
    stopped isn't taken for a thing.
 3. Every 12 seconds there is a new picture, and it is compared with the one from a minute before. A
    place has changed if it is at least 5 pixels wide and high and its color is clearly different.
+   But if more than 5% of the picture has changed in one piece, that is the light.
 4. If the outline of the place is clearer now, something was put down. If it is less clear, something
    was taken away, and the alert about it ends.
 
-The camera has to stand still for this, or you need `--stabilize`. A vehicle that has stopped and
-isn't found by YOLO is reported as a thing. And when something large that YOLO isn't looking for
-drives off after a long stop, such as a tram, the road behind it can be taken for something new.
+The camera has to stand still for this, or you need `--stabilize`. Three things can be reported
+although nothing lies there:
+
+- A dark shadow that falls on the road and stays. Its outline is as clear as that of a thing.
+- A vehicle that has stopped and isn't found by YOLO.
+- The road behind something large that YOLO isn't looking for, such as a tram, when it drives off
+  after a long stop.
 
 ## Which lines are used
 
@@ -219,8 +225,8 @@ would add up. A new picture is remembered only after a knock, or when the light 
 that the old one is hardly found any more.
 
 A homography describes exactly how the picture changes when a camera turns, however near or far
-things are. If the camera is also pushed to the side, it is only exact for the road, but that is
-where the lines are.
+things are. If the camera is also pushed to the side, it is only exact for one flat surface: the one
+with most of the points. That is the road, if the picture shows mostly road.
 
 The picture gets a little softer, because it is moved by fractions of a pixel. And it can't help when
 the camera was moved while FlowCount wasn't running, or when it zooms.

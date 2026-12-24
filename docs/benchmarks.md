@@ -41,7 +41,8 @@ crossing with the labels. FlowCount has found a crossing if it counts something 
 direction, at most 25 frames earlier or later and at most 50 pixels away from the labeled vehicle.
 
 Seven of the recordings were used while the counting was written. The other four (`MVI_20062`,
-`MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it.
+`MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it. All tables below are for the 11
+together, except where it says otherwise.
 
 ```bash
 python scripts/evaluate.py ua_detrac_training_set
@@ -50,6 +51,8 @@ python scripts/evaluate.py ua_detrac_training_set
 | YOLO11n | Crossings | Missed | Extra |
 |---|---|---|---|
 | on every frame | 2,589 | 186 | 25 |
+| only the seven that were used | 1,224 | 69 | 19 |
+| only the four for checking | 1,365 | 117 | 6 |
 | on every 3rd frame | 2,589 | 220 | 47 |
 
 Most mistakes are vehicles that were missed, and that is mostly up to YOLO: four out of five of them
@@ -91,9 +94,9 @@ and 267.
 | `iou_threshold`, 0.3 | 0.15: 200 and 253 | 0.6: 240 and 364 |
 | `track_high_thresh`, 0.35 | 0.25: 195 and 255 | 0.5: 242 and 309 |
 
-So it doesn't depend on the exact numbers that are built in. The last two matter more, and are
-settings in [config.yaml](../config.yaml). A lower `track_high_thresh` finds more vehicles and
-counts more of them twice: with 0.25, 160 are missed and 35 are extra.
+The exact values of the first six hardly matter: the total rises by at most 16. The last two matter
+more, and are settings in [config.yaml](../config.yaml). A lower `track_high_thresh` finds more
+vehicles and counts more of them twice: with 0.25, 160 are missed and 35 are extra.
 
 ### Proposed lines
 
@@ -105,6 +108,9 @@ which is where FlowCount counts if you don't give it a line (`--lines proposed` 
 |---|---|---|---|
 | Proposed lines | 958 | 36 | 21 |
 | Middle of the picture | 664 | 46 | 25 |
+
+Here the lines were proposed from the same traffic that is counted. If they are proposed from one half
+of each recording and tested on the other, 44 of 880 crossings are missed and 19 are extra.
 
 ### Alerts
 
@@ -137,8 +143,9 @@ were chosen on the same ones. So expect it to be a bit worse on your road.
 | `parking`, `streetLight` and `winterDriveway` from CDnet 2014 | 10 | there was nothing | 1 |
 
 In the three clips with a bag that it missed, the bag is alone for 11 seconds or less. Three of the
-four pasted things that it missed were gray. The false alerts were a crosswalk that came into view
-when a tram drove off, a second one for a part of a bag, and a waiting car that YOLO didn't see.
+four pasted things that it missed were gray. The four false alerts on the I-580 were in the trees and
+at the upper edge of the picture. The others were a crosswalk that came into view when a tram drove
+off, a second alert for a part of a bag, and a waiting car that YOLO didn't see.
 
 ### A camera that moves
 

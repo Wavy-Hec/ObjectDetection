@@ -80,7 +80,7 @@ class StallWatch:
         return events + self._check_stalls(zone, standing, stalled, now)
 
     def end_all(self) -> list[Event]:
-        """End the alerts that are on, because nobody watches for them any more."""
+        """End all alerts, for when they are switched off or the zone is removed."""
         alerts = [*self._stalls, self._congestion] if self._congestion else self._stalls
         self._stalls, self._congestion = [], None
         return [alert.end() for alert in alerts]

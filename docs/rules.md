@@ -146,12 +146,19 @@ These are for `--learn-layout`.
 
 These are for `--debris`.
 
+- What is put down in about the first 30 seconds of a run, with `--debris 30`, belongs to the road.
+  The first alert is possible after a little more than twice that time.
+- The alert usually comes a little later than after the seconds you chose, with 30 after 28 to about
+  40. The road is only compared after every third frame that is used (`NEW_FRAMES`). If vehicles often
+  hide the thing, it takes longer. The alert ends about as late after the thing is gone.
+- The road inside the box of a vehicle or a person is taken to look as before.
 - At least half of a thing has to be in the zone.
-- The alert comes a little later than after the seconds you chose, because the road is only compared
-  after every third frame that is used (`NEW_FRAMES`). If vehicles often hide the thing, it takes
-  longer.
 - Gaps of up to 4 pixels in a changed place are filled, and spots that don't contain a square of
   `SMALLEST` pixels are left out.
+- What covers half of a known thing, or lies at least half inside it, isn't reported again. A thing
+  is gone when at least half of its place looks empty again (`SAME_PLACE`).
+- If a thing lies there for less than twice the seconds you chose, its end is noticed late, and
+  `debris_clear` can say that it lasted up to twice those seconds.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -160,6 +167,7 @@ These are for `--debris`.
 | `CHANGED` | 25 | How much red, green or blue has to change, from 0 to 255, before a place looks different |
 | `FAINTEST` | 50 | At least half of the thing has to differ from the road by this much |
 | `SMALLEST` | 5 | Its smallest width and height, in pixels of the shrunk frame |
+| `LARGEST` | 0.05 | A change that covers more than this share of the picture is the light |
 | `CLEARER` | 1.25 | Its outline has to be this many times as clear as before. When it is taken away, it is this many times less clear |
 
 ## Videos and cameras
@@ -264,7 +272,9 @@ These are for `--stabilize`.
 - If the computer's clock is set back, crossings are added to the latest column of the chart until
   the clock has caught up.
 - In the editor, the arrow keys move a point by 1% of the picture's width, and together with Shift
-  by one pixel.
+  by one pixel. A new line or zone is placed lower by 10% of the picture's height for each one that is
+  already there. After four, this starts again at the top.
+- Without a line there is no chart, unless something was counted before.
 - When you stop the dashboard, it waits up to 2 seconds for open pages.
 
 | Name | Value | What it does |

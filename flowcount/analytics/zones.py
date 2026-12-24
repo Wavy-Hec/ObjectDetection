@@ -218,7 +218,7 @@ class Zone(Analyzer):
         return [self._close(visit) for visit in list(self._open)]
 
     def remove(self) -> list[Event]:
-        """Close all visits and end the alerts, because nobody watches this zone any more."""
+        """Close all visits and end all alerts."""
         ended = self._stalls.end_all()
         if self._stopwatch.last:
             ended += self._road.end_all(self._stopwatch.last)

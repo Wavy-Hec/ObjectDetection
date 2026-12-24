@@ -61,6 +61,17 @@ def test_box_in_a_large_video(road):
     assert found.data["box"] == pytest.approx([4 * v for v in BOX], abs=8)
 
 
+def test_two_things_close_together(zone, road):
+    """Taking the small one away doesn't end the alert about the large one."""
+    large, small = (100, 60, 160, 72), (150, 82, 162, 94)
+    show(zone, road, 0, 60)
+    both = with_box(with_box(road, large), small, (200, 60, 60))
+    assert kinds(show(zone, both, 60, 160)) == ["debris", "debris"]
+    (gone,) = show(zone, with_box(road, large), 160, 260)
+    assert gone.data["box"] == pytest.approx(small, abs=3)
+    assert zone.alert == "debris"
+
+
 def test_box_that_was_always_there(zone, road):
     assert show(zone, with_box(road), 0, 120) == []
     assert show(zone, road, 120, 240) == []  # and is taken away
@@ -72,12 +83,23 @@ def test_box_outside_the_zone(road):
     assert show(zone, with_box(road), 60, 120) == []
 
 
-def test_light(zone, road):
+@pytest.mark.parametrize("brightness", [0.8, 0.5])
+def test_shadow_of_a_cloud(zone, road, brightness):
     show(zone, road, 0, 60)
     shade = np.ones((180, 320, 1))
-    shade[60:120, 80:180] = 0.65  # a cloud
+    shade[60:120, 80:180] = brightness
     assert show(zone, (road * shade).astype(np.uint8), 60, 120) == []
-    assert show(zone, (road * 0.5).astype(np.uint8), 120, 180) == []
+
+
+@pytest.mark.parametrize("size", [320, 30])  # of the zone
+def test_sun_comes_out(road, size, recwarn):
+    """The road gets brighter, except in the shadow of a pole."""
+    zone = Zone([(0, 0), (size, 0), (size, size), (0, size)], "road", debris_alert_s=15)
+    show(zone, (road * 0.5).astype(np.uint8), 0, 60)
+    sunny = road.copy()
+    sunny[:, 40:60] = sunny[:, 40:60] * 0.5
+    assert show(zone, sunny, 60, 120) == []
+    assert not recwarn.list
 
 
 def test_camera_moves_by_a_pixel(zone, road):
@@ -123,12 +145,11 @@ def test_video_changes_its_size(zone, road):
     assert show(zone, road[:90, :160], 60, 120) == []
 
 
-def test_drawing(zone, road):
+def test_things_are_marked(zone, road):
     show(zone, road, 0, 60)
     show(zone, with_box(road), 60, 120)
     canvas = Canvas(road.copy())
-    canvas.things([[150, 100, 166, 112]])
-    assert (canvas.frame == RED).all(axis=2).sum() > 60
-    picture = Canvas(road.copy())
-    zone.draw(picture)
-    assert (picture.frame != road).any()
+    zone.draw(canvas)
+    x1, y1, x2, y2 = BOX
+    around = canvas.frame[y1 - 8 : y2 + 8, x1 - 8 : x2 + 8]
+    assert (around == RED).all(axis=2).sum() > 60

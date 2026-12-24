@@ -98,9 +98,10 @@ RULES = ("lookalikes", "second-round", "double-boxes", "grow", "origin", "margin
 
 
 def change(setting: str) -> dict:
-    """Read "NAME=VALUE": a number from docs/rules.md, or an option of the tracker.
+    """Read "NAME=VALUE" and change that number. Returns options for the tracker.
 
-    Returns options for the tracker.
+    It can be a number from the parts about following vehicles and lines in docs/rules.md, or an
+    option of the tracker.
     """
     name, _, value = setting.partition("=")
     if name in signature(tracker.Tracker).parameters:
@@ -108,8 +109,9 @@ def change(setting: str) -> dict:
     modules = [m for m in (boxes, motion, riders, tracker, line_counter) if hasattr(m, name)]
     if not modules:
         raise SystemExit(f"there is no number called {name}")
+    kind = type(getattr(modules[0], name))  # some have to be whole numbers
     for module in modules:  # those that import it have a copy of their own
-        setattr(module, name, float(value))
+        setattr(module, name, kind(value))
     return {}
 
 
@@ -235,7 +237,12 @@ def main() -> None:
         help="count at three fixed lines, at those that --learn-layout proposes, or across the "
         "middle of the picture, as FlowCount does if it isn't given a line",
     )
-    parser.add_argument("--set", metavar="NAME=VALUE", help="change a number from docs/rules.md")
+    parser.add_argument(
+        "--set",
+        metavar="NAME=VALUE",
+        help="change a number for following vehicles or for lines (see docs/rules.md), or a "
+        "setting of the tracker (see config.yaml)",
+    )
     args = parser.parse_args()
 
     # In the dataset, the folders have names like detrac_60_MVI_63563.
@@ -251,7 +258,10 @@ def main() -> None:
     for name, folder in folders.items():
         paths, unlabeled = read_labels(folder)
         yolo = SavedBoxes(folder, args.model)
-        lines = {"three": LINES[name], "middle": level(270)}.get(args.lines) or proposed_lines(yolo)
+        if args.lines == "proposed":
+            lines = proposed_lines(yolo)
+        else:
+            lines = LINES[name] if args.lines == "three" else level(270)
         counted = count(yolo, lines, args.detect_every, options)
         result = np.zeros(3, dtype=int)
         for line, crossings in zip(lines, counted, strict=True):
