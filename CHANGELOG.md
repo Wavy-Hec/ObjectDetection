@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.1 - 2026-12-25
+
+FlowCount counts the same as before. This version is about counting in the dark, and about how well it
+counts.
+
+### New
+
+- `examples/night.yaml` has settings for dark roads. On two of them, FlowCount missed 93 instead of 164 of
+  341 vehicles.
+- [One vehicle, from the video to the count](docs/one-vehicle.md) follows a car in the sample clip through
+  the code.
+- The [measurements](docs/benchmarks.md) compare FlowCount with the trackers of Ultralytics, and the
+  default model with larger ones.
+- `scripts/evaluate.py` has `--tracker` and `--confidence` for this. The files with YOLO's boxes got new
+  names, so the first run takes long again.
+
+### Fixed
+
+- The measurements said that most of the missed vehicles were too fast and blurred. The real reason is a
+  hedge or a fence that hides part of them.
+- A camera with a very long web address stopped FlowCount with "File name too long".
+- A layout was refused with "two lines are called 'line1'" if one line had no name and another one was
+  called `line1`, but with extra spaces.
+
 ## 0.7.0 - 2026-12-24
 
 FlowCount can count traffic from live cameras on the web, and there are many more examples.

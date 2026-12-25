@@ -121,6 +121,21 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
 
 There are [more live cameras](docs/live-cameras.md), such as city traffic in Seattle, a bridge over the Mississippi and a mountain road.
 
+### Count in the dark
+
+This is the same highway, 40 minutes after sunset:
+
+![The highway after sunset. Only the lights of the cars can be seen. Their paths are drawn in white, and a yellow line crosses each side of the road.](assets/night.jpg)
+
+In the dark, YOLO is less sure of what it sees. [examples/night.yaml](examples/night.yaml) tells FlowCount to trust weaker detections. Use it with the lines from above:
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --layout runs/sr57.yaml --config examples/night.yaml
+```
+
+On two dark roads with 341 vehicles, FlowCount missed 93 with these settings and 164 without them. Leave them out where there is enough light, because FlowCount then also counts more [things that aren't vehicles](docs/benchmarks.md#in-the-dark), and some vehicles twice.
+
 ### Count both directions of a highway
 
 [This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv) shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The lines for it are in [examples/a1.yaml](examples/a1.yaml).
@@ -269,18 +284,20 @@ flowcount --input sample --heatmap runs/heatmap.jpg
 
 These are the three highway clips above, counted by eye and by FlowCount:
 
-| Clip | Direction | By eye | YOLO11n | YOLO11s |
-|---|---|---|---|---|
-| I-580, 45 seconds | eastbound | 35 | 35 | 35 |
-| | westbound | 34 | 33 | 34 |
-| A1, 28 seconds | oncoming | 41 | 39 | 41 |
-| | leaving | 21 | 20 | 22 |
-| A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
-| | to Dortmund | 16 | 16 | 16 |
+| Clip | Direction | By eye | YOLO11n | YOLO11s | YOLO11m |
+|---|---|---|---|---|---|
+| I-580, 45 seconds | eastbound | 35 | 35 | 35 | 35 |
+| | westbound | 34 | 33 | 34 | 34 |
+| A1, 28 seconds | oncoming | 41 | 39 | 41 | 40 |
+| | leaving | 21 | 20 | 22 | 21 |
+| A42, 15 seconds | to Duisburg | 20 | 20 | 20 | 20 |
+| | to Dortmund | 16 | 16 | 16 | 16 |
 
-YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
+YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1, and YOLO11m one. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
 
-These clips were filmed in daylight, from above, by a camera that stands still. On [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) of city traffic with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. 174 of the missed ones are in four recordings where fast cars drive across the picture and are blurred. So it works best if the camera looks along the road. Small and dark pictures are hard, too. Save a `--strip` to see how well it works on your road.
+These clips were filmed in daylight, from above, by a camera that stands still. On [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) of city traffic with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. 174 of the missed ones are in four recordings in which a hedge or a fence hides part of the road. So put the line where nothing stands in front of the vehicles, and save a `--strip` to see how well it works.
+
+A larger model finds more, also of the hidden vehicles: YOLO11m missed 56 instead of 186. If you have an NVIDIA graphics card, use `--model yolo11m.pt`. Without one, `--model yolo11s.pt --detect-every 2` is about as fast as the default, and missed 121.
 
 On 4 CPU cores without a GPU, YOLO11n runs at 25 frames a second and YOLO11s at 14. With `--detect-every 2` it is about twice as fast, but misses more fast vehicles. On an Intel processor it also helps to [export the model to OpenVINO](docs/examples.md#make-it-faster-without-a-gpu).
 
@@ -321,8 +338,9 @@ curl http://localhost:8000/api/stats
 
 ## How it works
 
-YOLO11 finds the vehicles in each frame. A tracker written for this project, based on the ideas of SORT and ByteTrack, matches them from frame to frame, so each vehicle keeps its number. A vehicle is counted when the middle of its box has crossed the line. Tracking and counting take one or two milliseconds per frame. Most of the time goes to YOLO.
+YOLO11 finds the vehicles in each frame. A tracker written for this project, based on the ideas of SORT and ByteTrack, matches them from frame to frame, so each vehicle keeps its number. With the same YOLO model, it [missed fewer vehicles](docs/benchmarks.md#compared-with-other-trackers) than ByteTrack, BoT-SORT and the default tracker of Ultralytics. A vehicle is counted when the middle of its box has crossed the line. Tracking and counting take one or two milliseconds per frame. Most of the time goes to YOLO.
 
+- [One vehicle, from the video to the count](docs/one-vehicle.md) follows a car through the code. Start here.
 - [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
 - [Every number and rule](docs/rules.md) lists everything that is built in.
 - [Measurements](docs/benchmarks.md) has the speed and the counts.

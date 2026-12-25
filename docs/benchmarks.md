@@ -8,14 +8,14 @@ This compares FlowCount with counting by eye, on three clips. A vehicle counts b
 its middle crosses the line during the clip. Every tick was compared with the vehicle
 below it on the `--strip`, and the doubtful ones with the video.
 
-| Clip | Direction | By eye | YOLO11n | YOLO11s |
-|---|---|---|---|---|
-| I-580, 45 seconds | eastbound | 35 | 35 | 35 |
-| | westbound | 34 | 33 (1 missed) | 34 |
-| A1, 28 seconds | oncoming | 41 | 39 (2 missed) | 41 (1 missed, 1 too many) |
-| | leaving | 21 | 20 (1 missed) | 22 (1 too many) |
-| A42, 15 seconds | to Duisburg | 20 | 20 | 20 |
-| | to Dortmund | 16 | 16 | 16 |
+| Clip | Direction | By eye | YOLO11n | YOLO11s | YOLO11m |
+|---|---|---|---|---|---|
+| I-580, 45 seconds | eastbound | 35 | 35 | 35 | 35 |
+| | westbound | 34 | 33 (1 missed) | 34 | 34 |
+| A1, 28 seconds | oncoming | 41 | 39 (2 missed) | 41 (1 missed, 1 too many) | 40 (1 missed) |
+| | leaving | 21 | 20 (1 missed) | 22 (1 too many) | 21 |
+| A42, 15 seconds | to Duisburg | 20 | 20 | 20 | 20 |
+| | to Dortmund | 16 | 16 | 16 | 16 |
 
 The first clip comes with FlowCount. The other two are linked in the README, and their
 lines are in [examples](../examples). To make the strips yourself:
@@ -31,7 +31,7 @@ What went wrong with YOLO11s on the A1:
 - A truck with a trailer looked like two trucks for a moment, right on the line. It was
   counted twice.
 - The white load of another truck was taken for a car and counted. It also hid the red car
-  behind it, which was missed.
+  behind it, which was missed. YOLO11m missed only this one.
 
 ### On labeled traffic
 
@@ -39,6 +39,8 @@ In the [UA-DETRAC](https://arxiv.org/abs/1511.04136) dataset, every vehicle was 
 `scripts/evaluate.py` draws three lines across the road in 11 of its recordings and compares every
 crossing with the labels. FlowCount has found a crossing if it counts something in the same
 direction, at most 25 frames earlier or later and at most 50 pixels away from the labeled vehicle.
+Each count can be used for one crossing only, and what is left over is extra. (32 counts are left out,
+because they are in areas where the dataset has no labels.)
 
 Seven of the recordings were used while the counting was written. The other four (`MVI_20062`,
 `MVI_40244`, `MVI_41063` and `MVI_63563`) were only used to check it. All tables below are for the 11
@@ -55,13 +57,100 @@ python scripts/evaluate.py ua_detrac_training_set
 | only the four for checking | 1,365 | 117 | 6 |
 | on every 3rd frame | 2,589 | 220 | 47 |
 
+Most vehicles cross all three lines. The 2,589 crossings are 943 vehicles, and the 186 missed ones are 98
+vehicles. The result depends a little on what counts as found: with half of the 25 frames and 50 pixels,
+201 are missed and 40 are extra, and with twice as much 179 and 20.
+
 Most mistakes are vehicles that were missed, and that is mostly up to YOLO: four out of five of them
 were detected in fewer than half of the frames around the line. 174 of the 186 are in four recordings
-(`MVI_40181`, `MVI_41063`, `MVI_63552` and `MVI_63563`) in which fast cars drive across the picture
-and are blurred. In the other seven, one of them at night and two at dusk, 12 of 1,058 are missed.
+(`MVI_40181`, `MVI_41063`, `MVI_63552` and `MVI_63563`). In the other seven, one of them at night and
+two at dusk, 12 of 1,058 are missed.
 
-A better model helps, too. In two of the hardest recordings (`MVI_41063` and `MVI_63563`), YOLO11s
-missed 68 vehicles and YOLO11n 109.
+In those four recordings, a hedge or a fence stands between the camera and some of the lanes. The
+original labels of the dataset say how much of each vehicle is hidden:
+
+| In the four recordings | Crossings | Missed |
+|---|---|---|
+| A quarter or more is hidden by a hedge or a fence | 344 | 137 (40%) |
+| Less than that | 1,187 | 37 (3%) |
+
+So put the line where nothing stands in front of the vehicles.
+
+### Larger models
+
+| | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
+|---|---|---|---|---|
+| YOLO11n | 186 | 25 | 220 | 47 |
+| YOLO11s | 112 | 40 | 138 | 58 |
+| YOLO11m | 56 | 35 | 57 | 54 |
+| YOLO11x | not measured | | 48 | 60 |
+
+YOLO11m also finds most of the vehicles behind the hedge and the fence. It missed 40 of those 344, and
+YOLO11n 137. YOLO11x is hardly better. Without a graphics card, YOLO11m runs at
+[about 6 frames a second](#with-yolo).
+
+There, YOLO11s on every 2nd frame is a good choice. It is about as fast as YOLO11n on every frame, and
+makes fewer mistakes: 121 are missed and 47 are extra.
+
+### Compared with other trackers
+
+Ultralytics, the package that YOLO11 comes with, has trackers of its own, and its `ObjectCounter` counts
+with them. This is what they count with YOLO11n, the same three lines, the rule of `ObjectCounter` and the
+default settings of `yolo track`. (`ObjectCounter` itself leaves out boxes with a confidence below 0.25
+instead of 0.10. That changes little.)
+
+```bash
+python scripts/evaluate.py ua_detrac_training_set --tracker ultralytics-tracker
+```
+
+| | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
+|---|---|---|---|---|
+| FlowCount | 186 | 25 | 220 | 47 |
+| BoT-SORT | 238 | 45 | 983 | 45 |
+| ByteTrack | 252 | 49 | 1,032 | 32 |
+| Ultralytics Tracker, the default there | 402 | 23 | 384 | 30 |
+
+On the four recordings that were only used for checking, FlowCount missed 117 crossings, BoT-SORT 161,
+ByteTrack 168 and the Ultralytics Tracker 272.
+
+The other trackers use boxes with a confidence of 0.10 or more, and FlowCount those with 0.20 or more.
+With the limits of ByteTrack and BoT-SORT (0.10, and 0.25 to start a vehicle), FlowCount misses even
+fewer: 140, with 58 extra (`--confidence 0.1 --set track_high_thresh=0.25`).
+
+Part of the difference is the rule for counting. With the rule of `ObjectCounter`, FlowCount's tracker
+misses 201 crossings. On every 3rd frame it misses 358, about as many as the Ultralytics Tracker.
+
+ByteTrack and BoT-SORT have a problem with every 3rd frame. The vehicles move so far in between that
+their boxes overlap little, and these two also multiply the overlap by YOLO's confidence (`fuse_score`).
+If the result is below 0.3, they give up a new vehicle. Without that, ByteTrack misses 502.
+
+### In the dark
+
+This compares the default settings with [night.yaml](../examples/night.yaml), which has the lower limits
+of ByteTrack and BoT-SORT. Two roads were recorded from [live cameras](live-cameras.md) on December 24, 2026,
+and every vehicle there was marked by eye. The last row is one of the labeled recordings, in which 30
+vehicles cross the three lines. YOLO ran on every 2nd frame:
+
+| | Crossings | Missed | Extra | Missed with `night.yaml` | Extra with `night.yaml` |
+|---|---|---|---|---|---|
+| SR-57 after sunset, 72 seconds | 238 | 106 | 13 | 59 | 25 |
+| The same with YOLO11m | 238 | 67 | 2 | 38 | 7 |
+| I-74 at night, 150 seconds | 103 | 58 | 0 | 34 | 1 |
+| The same with YOLO11m | 103 | 47 | 0 | 29 | 0 |
+| `MVI_39851`, a street with streetlights | 89 | 1 | 1 | 1 | 10 |
+
+On SR-57, FlowCount missed 72 of the 128 cars that drive away, but only 34 of the 110 that come toward
+the camera. Most of the extra ones there are cars counted twice, because YOLO also drew a box around
+their taillights.
+
+These limits aren't the default, because they also let in more extra counts: 58 instead of 25 on the 11
+labeled recordings. The last row is the worst case. FlowCount had missed almost nothing on that street,
+and now it also counts a railing, a bus shelter, the light of a car on the road, and more cars twice.
+False alerts get more frequent, too: in two clips of busy sidewalks, `--intrusion` gave 12 instead of 4 in
+four minutes.
+
+YOLO11s missed fewer vehicles than YOLO11n on SR-57, but more on I-74. With `--imgsz 1280`, YOLO11n missed
+even more on SR-57 (205). Making the picture brighter didn't help.
 
 ### What each rule is worth
 
@@ -99,8 +188,13 @@ and 267.
 | `track_high_thresh`, 0.35 | 0.25: 195 and 255 | 0.5: 242 and 309 |
 
 The exact values of the first six hardly matter: the total rises by at most 16. The last two matter
-more, and are settings in [config.yaml](../config.yaml). A lower `track_high_thresh` finds more
-vehicles and counts more of them twice: with 0.25, 160 are missed and 35 are extra.
+more, and are settings in [config.yaml](../config.yaml). An overlap of 0.3 and three detections
+(`min_hits`) are also the defaults of [SORT](https://github.com/abewley/sort).
+
+Some changes make fewer mistakes than the 211: an `iou_threshold` of 0.15 (200), a `track_high_thresh` of
+0.25 (195), and both limits of ByteTrack (198). But on the seven recordings that were used while the
+counting was written, they make 90, 86 and 93 mistakes instead of 88. Only the four for checking get
+clearly better. To choose the settings by those would be tuning on the test data.
 
 ### Proposed lines
 

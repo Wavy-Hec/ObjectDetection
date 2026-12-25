@@ -40,12 +40,16 @@ every second frame.
 One minute of this camera was also recorded and counted by eye. With YOLO on every second frame, FlowCount
 got these numbers:
 
-| | By eye | YOLO11n | YOLO11s |
-|---|---|---|---|
-| southbound (`left`) | 87 | 81 (6 missed) | 84 (3 missed) |
-| northbound (`right`) | 71 | 70 (2 missed, 1 too many) | 72 (1 too many) |
+| | By eye | YOLO11n | YOLO11s | YOLO11m |
+|---|---|---|---|---|
+| southbound (`left`) | 87 | 81 (6 missed) | 84 (3 missed) | 87 |
+| northbound (`right`) | 71 | 70 (2 missed, 1 too many) | 72 (1 too many) | 71 |
 
-The missed cars were dark, far away or behind another one.
+The missed cars were dark, far away or behind another one. YOLO11m found them all, but it needs a graphics
+card to keep up with the camera.
+
+After dark, add `--config examples/night.yaml`. There is a
+[picture of this road after sunset](../README.md#count-in-the-dark).
 
 ## How long is the red light?
 
@@ -102,7 +106,8 @@ flowcount --input https://video.iowadot.gov/hls/quadcities/qctv34lb/playlist.m3u
 ```
 
 In two and a half minutes, 117 vehicles crossed the line, counted by eye. FlowCount counted 117, too,
-although the picture is only 480 pixels wide.
+although the picture is only 480 pixels wide. At night it is harder: FlowCount missed 58 of 103
+vehicles there, and 34 with `--config examples/night.yaml`.
 
 ## Seattle
 

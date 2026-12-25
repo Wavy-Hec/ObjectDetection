@@ -175,11 +175,11 @@ def _items(data: dict, kind: str):
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError(f"{kind}s should be a list of {kind}s, each with points")
     settings = ("expect",) if kind == "line" else ZONE_ALERTS
-    given = {str(item.get("name")) for item in items}
+    given = [" ".join(str(item.get("name") or "").split()) for item in items]  # on one line
     free = (f"{kind}{i}" for i in itertools.count(1) if f"{kind}{i}" not in given)
     names: set[str] = set()
-    for item in items:
-        name = " ".join(str(item.get("name") or "").split()) or next(free)  # on one line
+    for item, name in zip(items, given, strict=True):
+        name = name or next(free)
         if len(name) > MAX_NAME_LENGTH:
             raise ValueError(
                 f"{name[:20]}...: a name can have at most {MAX_NAME_LENGTH} characters"

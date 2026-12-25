@@ -11,6 +11,7 @@ import pytest
 from flowcount import options
 from flowcount.config import AppConfig
 from flowcount.detector import ObjectDetector
+from flowcount.layout import Layout
 from flowcount.options import (
     add_shared_arguments,
     build_detector,
@@ -206,7 +207,16 @@ def test_ended_early(last_frame_at, total_frames, message):
         ("traffic.mp4", False, "traffic.layout.yaml"),
         ("webcam 0", True, "webcam_0.layout.yaml"),
         ("rtsp://192.168.1.20:554/stream", True, "192.168.1.20_554_stream.layout.yaml"),
+        (f"traffic?key={'0' * 300}", True, f"traffic_key_{'0' * 138}.layout.yaml"),
+        ("a" + "ö" * 200, True, f"a{'ö' * 74}.layout.yaml"),  # an ö has two bytes
     ],
 )
 def test_name_of_the_layout_file(name, is_live, file):
     assert str(layout_file(SimpleNamespace(name=name, is_live=is_live))) == file
+
+
+def test_lines_for_a_long_address_can_be_saved(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    file = layout_file(SimpleNamespace(name=f"https://example.com/{'0' * 300}", is_live=True))
+    Layout.across_the_middle(640, 360).save(file)
+    assert Layout.load(file).lines

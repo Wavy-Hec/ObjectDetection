@@ -5,6 +5,7 @@
     python scripts/evaluate.py ua_detrac_training_set --without lookalikes
     python scripts/evaluate.py ua_detrac_training_set --set LINE_MARGIN=0.2
     python scripts/evaluate.py ua_detrac_training_set --lines proposed
+    python scripts/evaluate.py ua_detrac_training_set --tracker bytetrack
 
 The folder has to contain the 11 recordings below, from the UA-DETRAC dataset (Wen et al.,
 2020). They are in ua_detrac_training_set.zip on
@@ -30,6 +31,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from ultralytics import YOLO
+from ultralytics.trackers import track as their_tracking
 
 import flowcount.analytics.line_counter as line_counter
 from flowcount import (
@@ -43,6 +46,7 @@ from flowcount import (
     tracker,
 )
 from flowcount.analytics.base import orient, segments_intersect
+from flowcount.config import DetectorConfig
 from flowcount.learning import LayoutLearner
 from flowcount.pipeline import Pipeline
 
@@ -118,14 +122,14 @@ def change(setting: str) -> dict:
 class SavedBoxes:
     """What YOLO finds in a recording, from the file next to its pictures."""
 
-    def __init__(self, folder: Path, model: str):
-        file = folder / f"{Path(model).stem}.json"
+    def __init__(self, folder: Path, model: str, confidence: float):
+        file = folder / f"{Path(model).stem}_{confidence}.json"
         if not file.exists():
             pictures = sorted(folder.glob("*.jpg"))
             if not pictures:
                 raise SystemExit(f"{folder} has no pictures")
             print(f"Looking for vehicles in {folder.name} with {model}")
-            yolo = ObjectDetector(model, target_classes=VEHICLES)
+            yolo = ObjectDetector(model, conf_threshold=confidence, target_classes=VEHICLES)
             found = [
                 [(d.bbox, d.class_label, d.confidence) for d in yolo.detect(cv2.imread(str(path)))]
                 for path in pictures
@@ -200,6 +204,36 @@ def count(yolo: SavedBoxes, lines, detect_every: int, options: dict) -> list[lis
     return crossings
 
 
+def count_like_ultralytics(
+    folder: Path, lines, detect_every: int, model: str, name: str
+) -> list[list]:
+    """What the ObjectCounter of Ultralytics counts with one of its trackers.
+
+    A vehicle counts once for each line, when the last step of its middle crosses it.
+    """
+    # A single picture has no frame rate, so tell the tracker how much time has passed.
+    their_tracking._frame_dt = lambda dataset, i: detect_every / 25
+    yolo = YOLO(model)
+    kinds = [number for number, label in yolo.names.items() if label in VEHICLES]
+    settings = {"tracker": f"{name}.yaml", "classes": kinds, "verbose": False}
+    last: dict = {}  # number -> where the middle was
+    done = set()
+    crossings: list[list] = [[] for _ in lines]
+    pictures = sorted(folder.glob("*.jpg"))
+    for frame in range(0, len(pictures), detect_every):
+        found = yolo.track(cv2.imread(str(pictures[frame])), persist=True, **settings)[0].boxes
+        numbers = [] if found.id is None else found.id.tolist()
+        for number, box in zip(numbers, found.xyxy.tolist(), strict=False):
+            here = middle(box)
+            before, last[number] = last.get(number), here
+            for i, line in enumerate(lines):
+                if before and (i, number) not in done and segments_intersect(before, here, *line):
+                    done.add((i, number))
+                    direction = "in" if orient(*line, here) > 0 else "out"
+                    crossings[i].append((frame, direction, here))
+    return crossings
+
+
 def compare(truth: list[tuple], counted: list[tuple], unlabeled: list) -> tuple[int, int]:
     """(missed, extra). Pairs them up so that they fit best in total."""
     apart = np.full((len(truth), len(counted)), NO_PAIR)
@@ -228,7 +262,20 @@ def main() -> None:
     )
     parser.add_argument("folder", type=Path, help="with one folder for each recording")
     parser.add_argument("--model", default="yolo11n.pt")
+    usual = DetectorConfig().confidence_threshold
+    parser.add_argument(
+        "--confidence",
+        type=float,
+        metavar="N",
+        help=f"ignore YOLO's boxes with a lower confidence (default: {usual})",
+    )
     parser.add_argument("--detect-every", type=int, default=1, metavar="N")
+    parser.add_argument(
+        "--tracker",
+        choices=("bytetrack", "botsort", "ultralytics-tracker"),
+        help="count with this tracker from Ultralytics instead. YOLO runs again for this, because "
+        "some of them also look at the pictures",
+    )
     parser.add_argument("--without", choices=RULES, help="switch one of FlowCount's rules off")
     parser.add_argument(
         "--lines",
@@ -244,6 +291,8 @@ def main() -> None:
         "setting of the tracker (see config.yaml)",
     )
     args = parser.parse_args()
+    if args.tracker and (args.confidence or args.without or args.set or args.lines != "three"):
+        parser.error("--tracker only goes with --model and --detect-every")
 
     # In the dataset, the folders have names like detrac_60_MVI_63563.
     folders = {name: next(args.folder.glob(f"*{name}"), None) for name in LINES}
@@ -257,12 +306,18 @@ def main() -> None:
     print(f"{'':<12}{'crossings':>10}{'missed':>8}{'extra':>7}")
     for name, folder in folders.items():
         paths, unlabeled = read_labels(folder)
-        yolo = SavedBoxes(folder, args.model)
-        if args.lines == "proposed":
-            lines = proposed_lines(yolo)
+        if args.tracker:
+            lines = LINES[name]
+            counted = count_like_ultralytics(
+                folder, lines, args.detect_every, args.model, args.tracker
+            )
         else:
-            lines = LINES[name] if args.lines == "three" else level(270)
-        counted = count(yolo, lines, args.detect_every, options)
+            yolo = SavedBoxes(folder, args.model, args.confidence or usual)
+            if args.lines == "proposed":
+                lines = proposed_lines(yolo)
+            else:
+                lines = LINES[name] if args.lines == "three" else level(270)
+            counted = count(yolo, lines, args.detect_every, options)
         result = np.zeros(3, dtype=int)
         for line, crossings in zip(lines, counted, strict=True):
             truth = true_crossings(paths, line)

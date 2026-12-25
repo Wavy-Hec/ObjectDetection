@@ -1,0 +1,13 @@
+# For dark roads: flowcount --input ... --config examples/night.yaml
+#
+# In the dark, YOLO is less sure of what it sees. On two dark roads with 341 vehicles, FlowCount
+# missed 164 with its default settings and 93 with these. Where there is enough light, leave them
+# out: they also let it count more things that aren't vehicles. See docs/benchmarks.md.
+#
+# FlowCount reads this file instead of your own config.yaml. If you have changed something there,
+# copy the two settings into it.
+
+detector:
+  confidence_threshold: 0.10  # instead of 0.20: ignore boxes with a lower confidence than this
+tracker:
+  track_high_thresh: 0.25     # instead of 0.35: confidence a box needs to start a new vehicle

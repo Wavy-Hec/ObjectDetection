@@ -212,7 +212,9 @@ def open_source(args: argparse.Namespace, config: AppConfig) -> VideoSource:
 def layout_file(source: VideoSource) -> Path:
     """Where the lines drawn for a video are kept: traffic.mp4 -> traffic.layout.yaml."""
     name = source.name.split("://")[-1] if source.is_live else Path(source.name).stem
-    return Path(re.sub(r"[^\w.-]+", "_", name) + ".layout.yaml")
+    # A file name has at most 255 bytes, and on Windows a whole path has at most 260 characters.
+    name = re.sub(r"[^\w.-]+", "_", name).encode()[:150].decode(errors="ignore")
+    return Path(f"{name}.layout.yaml")
 
 
 def usual_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
