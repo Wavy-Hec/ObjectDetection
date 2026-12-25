@@ -2,7 +2,8 @@
 
 import pytest
 
-from flowcount.analytics import Event
+from flowcount.analytics import Event, Zone
+from flowcount.pipeline import ProcessResult
 from flowcount.web.stats import EVENTS_KEPT, PageStats, column_length
 
 
@@ -53,3 +54,12 @@ def test_event_list():
         "alert": True,
     }
     assert (page.events[0]["where"], page.events[0]["alert"]) == ("exit", False)
+
+
+@pytest.mark.parametrize("kmh", [52, 0, None])
+def test_average_speed_of_a_zone(monkeypatch, kmh):
+    monkeypatch.setattr(Zone, "average_speed", kmh)
+    zone = Zone([(0, 0), (9, 0), (9, 9), (0, 9)], "road", length=20)
+    result = ProcessResult(frame=None, frame_index=1, tracks=[], detections=[])
+    (numbers,) = PageStats(duration=45).numbers(result, [zone])["zones"]
+    assert (numbers["name"], numbers["average_kmh"]) == ("road", kmh)

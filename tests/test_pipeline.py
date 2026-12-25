@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from flowcount.analytics import AnalyticsManager, Analyzer, Event
+from flowcount.analytics import AnalyticsManager, Analyzer, Event, LineCrossingCounter, Zone
 from flowcount.detector import Detection
 from flowcount.pipeline import Pipeline
 from flowcount.tracker import Tracker
@@ -110,11 +110,11 @@ def test_colors_of_counted_vehicles(pipeline, kinds, color):
 )
 def test_how_long_a_vehicle_is_colored(pipeline, kinds, at_first, later):
     pipeline.analytics_manager = AnalyticsManager([Events(kinds, only_first=True)])
-    tracks = pipeline.process_frame(FRAME).tracks
-    assert pipeline._marks(tracks).get(1) == at_first
+    pipeline.process_frame(FRAME)
+    assert pipeline._marks().get(1) == at_first
     for _ in range(Pipeline.COUNTED_FLASH_FRAMES):
-        tracks = pipeline.process_frame(FRAME).tracks
-    assert pipeline._marks(tracks).get(1) == later
+        pipeline.process_frame(FRAME)
+    assert pipeline._marks().get(1) == later
 
 
 def test_drawing_order(pipeline, monkeypatch):
@@ -125,3 +125,41 @@ def test_drawing_order(pipeline, monkeypatch):
     monkeypatch.setattr(AnalyticsManager, "draw", lambda *_: drawn.append("counts"))
     pipeline.process_frame(FRAME)
     assert drawn == ["shapes", "boxes", "counts", "names"]
+
+
+class DrivingCars:
+    """One car after the other drives down the picture, 2 pixels per frame."""
+
+    y = 0
+
+    def detect(self, frame):
+        self.y = (self.y + 2) % 100
+        return [Detection([40, self.y - 20, 60, self.y], "car", 0.9)]
+
+
+@pytest.fixture
+def speed_zone():
+    """Each car needs 25 frames for it."""
+    return Zone([(20, 20), (80, 20), (80, 70), (20, 70)], length=10)
+
+
+def test_measured_speed_stays_next_to_the_vehicle(monkeypatch, speed_zone):
+    written = []
+    monkeypatch.setattr(Canvas, "names", lambda *arguments: written.append(arguments[-1]))
+    pipeline = Pipeline(DrivingCars(), Tracker(), analytics_manager=AnalyticsManager([speed_zone]))
+    for i in range(45):
+        pipeline.process_frame(FRAME, timestamp=i / 25)
+    assert written[10] == {}
+    assert written[-1] == {1: pytest.approx(36, abs=0.1)}
+
+
+@pytest.mark.parametrize("annotate", [True, False])
+def test_vehicles_that_are_gone_are_forgotten(speed_zone, annotate):
+    """Or else a camera that runs for weeks would need more and more memory."""
+    line = LineCrossingCounter((0, 60), (100, 60))
+    analytics = AnalyticsManager([line, speed_zone])
+    pipeline = Pipeline(DrivingCars(), Tracker(max_age=5), analytics_manager=analytics)
+    for i in range(500):
+        pipeline.process_frame(FRAME, annotate=annotate, timestamp=i / 25)
+    assert (line.total_in + line.total_out, speed_zone.visits) == (10, 10)
+    assert len(pipeline._happened) <= 1 and len(pipeline._speeds) <= 1

@@ -8,7 +8,7 @@ This explains what each part does and why. Every fixed number and rule is listed
 1. `video_source.py` reads it from a file, a webcam or a network camera.
 2. `detector.py` asks YOLO where the vehicles are.
 3. `tracker.py` works out which of them it already knows, and gives the new ones a number.
-4. `analytics/` checks which vehicles crossed a line and which are in a zone.
+4. `analytics/` checks which vehicles crossed a line, which are in a zone, and how fast they are there.
 5. `visualization.py` draws the result on the picture.
 
 `Pipeline` in `pipeline.py` does steps 2 to 5. The command line and the dashboard both use
@@ -137,6 +137,69 @@ One stay has to count as one visit. Parked vehicles need some extra rules for th
   enough, because of the trailers. Two vehicles that are first seen in the same frame are
   always two.
 
+## Measuring speeds
+
+A zone whose real length is known also measures how fast vehicles drive through it
+(`analytics/speed.py`).
+
+A meter far away has fewer pixels than a meter close to the camera, so pixels per second don't say how
+fast a vehicle is. But if the zone is a rectangle on a flat road, its four corners are enough to undo
+that. Exactly one projective transformation, called a homography, turns them into the corners of a
+square, and OpenCV can work it out. It gives every point in the zone a place from 0 to 1 along its
+length. The length in meters does the rest.
+
+FlowCount notes when a vehicle was where: the middle of the lower edge of its box, in every frame in
+which YOLO finds it in the zone. After it has left, each pair of these places gives a speed, which is the
+distance between them divided by the time. The speed of the vehicle is the median of them all, because a
+few wrong boxes hardly change a median. This is known as the Theil-Sen estimator. The distance between the
+first and the last place, divided by the time, would be simpler, but
+[much less accurate](benchmarks.md#at-an-intersection-with-laser-scanners).
+
+- The length is measured in the direction in which vehicles drive. FlowCount finds out by itself which
+  direction that is: the one in which all vehicles together have moved more. So it doesn't matter with
+  which corner you start.
+- The width isn't known. A cyclist who crosses the road gets no speed, unless nobody has driven along it
+  before. People never get one. A vehicle that turns inside the zone can get a wrong one.
+- A vehicle has to be seen on half of the length. For the videos in the measurements, anything from a
+  quarter to three quarters gives the same errors.
+- When the edge of the picture cuts off a vehicle, the lower edge of its box is no longer where it touches
+  the road. Such frames are left out. In a zone that reaches down to the edge, the speeds would be 13% too
+  low without this, and not 1%. But a long truck that is filmed from the side may get no speed.
+- A vehicle gets one speed for its whole way through the zone. If it has to wait there, that is less than
+  the length divided by the time. After a stop of 5 seconds in a zone of 40 m, it is 5 km/h instead of 18, and
+  after 8 seconds it is 0.
+- The average is over all vehicles since the start, and each counts the same. So if a camera runs for days, it
+  hardly shows a jam. The database has the [average for every hour](examples.md#speeds-in-both-directions).
+
+What can make it wrong:
+
+- The length. If it is 5% too long, all speeds are 5% too high. You can
+  [correct it with a GPS app](benchmarks.md#on-a-street-with-loop-detectors).
+- Corners that aren't exactly in place. In the examples here, corners that are 2 pixels off usually change
+  the speeds by 1 to 2%, and with 3 pixels it can be 7%. A longer zone helps close to the camera, but not in
+  the distance, where one pixel can be several meters.
+- A short zone. In a simulation, 90% of the speeds were within 5% if vehicles needed less than half a second
+  for the zone, and within 2.4% if they needed one to two seconds.
+- A camera without `--live` on a slow computer. FlowCount falls behind, and the speeds are far too low.
+- Wrong times in the video, for example in slow motion or a time lapse. The videos of the street in the
+  [measurements](benchmarks.md#on-a-street-with-loop-detectors) say that they have 25 frames a second, but
+  it was 30.15. That alone would make all speeds 17% too low.
+- A camera that has moved. `--stabilize` helps while FlowCount is running.
+- A wide lens that bends straight lines. In a simulated camera with an angle of 90 degrees, the speeds were 1
+  to 2% too high.
+- A zone that is too far away. If YOLO hardly sees a vehicle, its box can jump to another one, and then
+  the speed is nonsense.
+- A hill or a dip inside the zone. A gentle curve is no problem.
+- A camera close to the road. The lower edge of a box moves a little on the vehicle while it drives away. On
+  that street, this makes the speeds 2 to 3% too low. With tall trucks, the lower edge can be the load bed and
+  not the wheels. They read 3% higher than cars there.
+- A camera beside the road. In a simulation, cars were 2.5% too slow and trucks 6% if it looked at the road at
+  more than 45 degrees.
+- A webcam or an IP camera that sends its frames unevenly, because their time is when they arrive. In a
+  long zone, this matters less, too.
+
+So the speeds are good enough to compare directions or hours, but not for fines.
+
 ## Alerts
 
 A zone can report four things, each after a number of seconds:
@@ -211,7 +274,7 @@ before it has been detected three times.
 newest frame, so a slow computer skips frames instead of falling behind. It also times YOLO at
 the start, and then runs it on every frame, every second or every third, whatever the computer
 can keep up with. Without `--live`, a slow computer still handles every frame of a camera, but too
-late, and vehicles seem to stay in a zone for longer than they did.
+late. Vehicles then seem to stay in a zone for longer than they did, and to drive more slowly.
 
 ## A camera that moves
 
@@ -258,8 +321,10 @@ lost connection, the camera sends its last pieces again. FlowCount remembers the
 skips those, so that no vehicle counts twice. That also helps when a camera has stopped and its server
 still has the last pieces.
 
-Speeds are in pixels per frame. For km/h, FlowCount would have to know how large the road is
-in the picture.
+When such a video catches up, every frame still gets the time at which it should have been shown.
+Otherwise [measured speeds](#measuring-speeds) would be too high. If a piece is more than 3 seconds late,
+the video goes on from there. Vehicles that are in a zone at that moment can then get a speed that is much
+too low.
 
 ## The dashboard
 
@@ -269,8 +334,8 @@ published, and web requests read only what was published last. So slow viewers c
 counting.
 
 - For a camera, new lines are used from the next frame on. Lines and zones that weren't moved
-  keep their count. A video is counted again from its first frame, and what was exported of
-  the unfinished run is removed.
+  keep their count, unless a zone has a new length. A video is counted again from its first frame,
+  and what was exported of the unfinished run is removed.
 - A video plays once. The sample clip starts again from zero.
 - If the model can't be loaded, the camera sends nothing or the video has ended, the page says
   so.

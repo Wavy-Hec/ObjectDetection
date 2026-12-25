@@ -14,6 +14,7 @@ Draw them in the dashboard, or write the file by hand::
         stalled: 10           # optional: on a vehicle that stands still this many seconds
         intrusion: 1.5        # optional: on a person who is inside this many seconds
         debris: 30            # optional: on a thing that lies there this many seconds
+        length: 20            # optional: its real length in meters, to measure speeds
 
 Points are in pixels from the top-left corner. If the video has another size than
 ``frame``, they are scaled to fit.
@@ -31,16 +32,18 @@ import yaml
 
 from .analytics.base import Analyzer, Point
 from .analytics.line_counter import LineCrossingCounter
+from .analytics.speed import is_four_sided
 from .analytics.zones import Zone
 
 # What a zone can report, each after a number of seconds.
 ZONE_ALERTS = ("dwell", "stalled", "intrusion", "debris")
+ZONE_SETTINGS = (*ZONE_ALERTS, "length")
 
 # Characters in the name of a line or zone.
 MAX_NAME_LENGTH = 100
 
-# Coordinates and seconds have to be smaller than this, because OpenCV can't draw points that
-# are too far away.
+# Coordinates, seconds and meters have to be smaller than this, because OpenCV can't draw points
+# that are too far away.
 LARGEST_NUMBER = 1_000_000
 
 
@@ -59,6 +62,7 @@ class ZoneSpec:
     stalled: float | None = None
     intrusion: float | None = None
     debris: float | None = None
+    length: float | None = None  # meters
 
 
 @dataclass
@@ -101,7 +105,7 @@ class Layout:
         return {
             "frame": list(self.frame),
             "lines": [plain(line, "expect") for line in self.lines],
-            "zones": [plain(zone, *ZONE_ALERTS) for zone in self.zones],
+            "zones": [plain(zone, *ZONE_SETTINGS) for zone in self.zones],
         }
 
     @classmethod
@@ -146,13 +150,14 @@ class Layout:
         """A Zone for each zone and a LineCrossingCounter for each line.
 
         If a layout is changed while it is running, pass the ``previous`` analyzers. Lines
-        and zones that haven't moved keep their counts.
+        and zones that haven't moved keep their counts, unless a zone has a new length.
         """
-        old_zones = {a.polygon: a for a in previous if isinstance(a, Zone)}
+        old_zones = {(a.polygon, a.length): a for a in previous if isinstance(a, Zone)}
         old_lines = {(a.p1, a.p2): a for a in previous if isinstance(a, LineCrossingCounter)}
         analyzers: list[Analyzer] = []
         for zone_spec in self.zones:
-            zone = old_zones.pop(zone_spec.points, None) or Zone(zone_spec.points)
+            corners, length = zone_spec.points, zone_spec.length
+            zone = old_zones.pop((corners, length), None) or Zone(corners, length=length)
             zone.name = zone_spec.name
             zone.grace_frames = grace_frames
             zone.dwell_alert_s = zone_spec.dwell
@@ -174,7 +179,7 @@ def _items(data: dict, kind: str):
     items = data.get(f"{kind}s") or []
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ValueError(f"{kind}s should be a list of {kind}s, each with points")
-    settings = ("expect",) if kind == "line" else ZONE_ALERTS
+    settings = ("expect",) if kind == "line" else ZONE_SETTINGS
     given = [" ".join(str(item.get("name") or "").split()) for item in items]  # on one line
     free = (f"{kind}{i}" for i in itertools.count(1) if f"{kind}{i}" not in given)
     names: set[str] = set()
@@ -209,14 +214,19 @@ def _read_line(name: str, item: dict, points: tuple) -> LineSpec:
 def _read_zone(name: str, item: dict, points: tuple) -> ZoneSpec:
     if len(points) < 3:
         raise ValueError(f"{name} needs at least 3 points, got {len(points)}")
-    alerts = {alert: item.get(alert) for alert in ZONE_ALERTS}
-    for alert, seconds in alerts.items():
-        if seconds is not None and not (_is_number(seconds) and seconds > 0):
+    settings = {setting: item.get(setting) for setting in ZONE_SETTINGS}
+    for setting, value in settings.items():
+        if value is not None and not (_is_number(value) and value > 0):
+            unit = "meters" if setting == "length" else "seconds"
             raise ValueError(
-                f"{name}: {alert} should be a number of seconds, more than 0 and less than "
-                f"{LARGEST_NUMBER:,.0f}, got {seconds!r}"
+                f"{name}: {setting} should be a number of {unit}, more than 0 and less than "
+                f"{LARGEST_NUMBER:,.0f}, got {value!r}"
             )
-    return ZoneSpec(name, points, **alerts)
+    if settings["length"] and not is_four_sided(points):
+        raise ValueError(
+            f"{name} needs four corners, one after the other and without a dent, to measure speeds"
+        )
+    return ZoneSpec(name, points, **settings)
 
 
 def _check_inside(spec: LineSpec | ZoneSpec, size: tuple[int, int]) -> None:

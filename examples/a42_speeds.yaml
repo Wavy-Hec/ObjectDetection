@@ -1,0 +1,10 @@
+# Zones that measure speeds, for the same clip as a42.yaml. The dashes between the lanes repeat every
+# 18 m on German highways, and each zone goes from one dash to the fourth one after it.
+frame: [1270, 720]
+zones:
+  - name: to Duisburg
+    points: [[73, 597], [519, 591], [595, 424], [387, 426]]
+    length: 72
+  - name: to Dortmund
+    points: [[793, 634], [1265, 643], [932, 440], [722, 436]]
+    length: 72

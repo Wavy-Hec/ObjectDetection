@@ -28,6 +28,20 @@ The middle of each box has to cross the line. Look for the yellow line in the pi
 
 The camera has moved. Use `--stabilize`, or draw the lines again.
 
+## The speeds are wrong
+
+- All of them are too high or too low: check the length of the zone. It has to be the length in the
+  direction in which vehicles drive. Also check that the video plays at its real speed.
+- They are far too low, and the video comes from a camera: use `--live`. Without it, a slow computer falls
+  behind.
+- They are different on the left and on the right: the ends of the zone have to go straight across the
+  road. In the picture, they are often slanted.
+- They vary a lot: use a longer zone, or one that is closer to the camera. Vehicles should need at least a
+  second for it.
+- There are none: the zone needs a length, and a vehicle has to be seen on at least half of it.
+- There are more visits than vehicles: a box that changes its size at the edge of the zone can leave it and
+  come back. Such a short visit gets no speed, so the average stays the same.
+
 ## It is slow
 
 Check that it says `on cuda` when it starts. If it says `on cpu` and you have an NVIDIA card, you have

@@ -101,7 +101,7 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
         help="classes to look for, for example: car bus (overrides --preset)",
     )
 
-    group = parser.add_argument_group("speed")
+    group = parser.add_argument_group("computing time")
     group.add_argument(
         "--live",
         action="store_true",

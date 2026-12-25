@@ -134,9 +134,13 @@ class Canvas:
         tracks: Sequence[Track],
         marks: Mapping[int, str] | None = None,
         show_speed: bool = False,
+        speeds: Mapping[int, float] | None = None,
     ) -> None:
-        """Write the type and number of every vehicle, where there is room for a label."""
-        marks = marks or {}
+        """Write the type and number of every vehicle, where there is room for a label.
+
+        ``speeds`` has the real speeds that were measured: {track id: km/h}.
+        """
+        marks, speeds = marks or {}, speeds or {}
         # First the marked vehicles, then the nearest ones, which are the lowest in the picture.
         for track in sorted(tracks, key=lambda t: (t.id not in marks, -t.bbox[3])):
             mark = marks.get(track.id)
@@ -145,10 +149,15 @@ class Canvas:
                 text += f"  {track.get_speed():.1f} px/frame"
             if mark == "wrong_way":
                 text += "  wrong way"
+            speed = f"{speeds[track.id]:.0f} km/h" if track.id in speeds else None
+            if speed:
+                text += f"  {speed}"
             left, top, right, _ = track.bbox
             width, height = self.label_size(text)
             if mark is None and not show_speed and width > LABEL_TOO_WIDE * (right - left):
-                continue  # it is far away, and a label would hide the vehicles around it
+                if not speed:
+                    continue  # it is far away, and a label would hide the vehicles around it
+                text = speed
             color, background = LABEL_COLORS[mark]
             self.label(text, [(left, top - height)], color, background, required=False)
 
@@ -216,7 +225,7 @@ class Canvas:
         cv2.polylines(self.frame, [points], True, color, self._px(2), cv2.LINE_AA)
         width, height = self.label_size(text, size=17)
         gap = self._px(4)
-        places = [(x, y - gap - height), (x, y + h + gap), (x + w - width, y - gap - height)]
+        places = [(x, y - gap - height), (x + w - width, y - gap - height), (x, y + h + gap)]
         self._waiting.append((text, places, WHITE if alert else INK, color))
 
     def write_labels(self) -> None:

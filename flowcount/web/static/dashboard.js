@@ -113,7 +113,12 @@ function showSigns(lines, zones) {
     ...zones.map((zone) =>
       sign(
         zone.alert ? "alert" : "zone", zone.name,
-        html("dl", {}, number(zone.inside, "inside"), number(minutes(Math.round(zone.longest_s)), "longest stay")),
+        html(
+          "dl", {}, number(zone.inside, "inside"),
+          zone.average_kmh === null || zone.alert
+            ? number(minutes(Math.round(zone.longest_s)), "longest stay")
+            : number(zone.average_kmh, "average km/h"),
+        ),
         zone.alert ? html("p", {}, REASONS[zone.alert]) : "",
       ),
     ),
@@ -309,7 +314,7 @@ async function loadLayout() {
   $("saved-in").textContent = {
     sample: "Saving counts the clip again from the beginning. Changes to the sample are lost when you stop FlowCount.",
     video: `Saving writes ${layout.saved_in} and counts the video again from the beginning.`,
-    camera: `Saving writes ${layout.saved_in}. Lines and zones that you don't move keep their count. Swapping in and out starts a line at zero.`,
+    camera: `Saving writes ${layout.saved_in}. Lines and zones that you don't move keep their count. Swapping in and out, or a new length, starts at zero.`,
   }[layout.mode];
 }
 
@@ -338,6 +343,7 @@ function setEditing(on) {
 function showProblem(text) {
   $("layout-problem").textContent = text;
   $("layout-problem").hidden = !text;
+  if (text) $("layout-problem").scrollIntoView({ block: "nearest" });
 }
 
 function drawDraft() {
@@ -449,22 +455,23 @@ function settingsRow(kind, item, group, redraw) {
       button("Swap in and out", () => item.points.reverse()), remove,
     );
   }
-  const seconds = (alert) => {
+  const number = (setting, placeholder) => {
     const input = html("input", {
-      type: "number", min: 0, max: 999999, step: "any", placeholder: "never", value: item[alert] ?? "",
-      oninput: () => { item[alert] = input.value ? Number(input.value) : null; },
+      type: "number", min: 0, max: 999999, step: "any", placeholder, value: item[setting] ?? "",
+      oninput: () => { item[setting] = input.value ? Number(input.value) : null; },
     });
     return input;
   };
   return html(
     "li", { class: kind },
-    field("Zone name", name), button("Add corner", () => addCorner(item.points)), remove,
+    field("Zone name", name), field("Meters along the road", number("length", "for speeds")),
+    button("Add corner", () => addCorner(item.points)), remove,
     html(
       "fieldset", {}, html("legend", {}, "Seconds until an alert"),
-      field("Any stay", seconds("dwell")),
-      field("Vehicle standing still", seconds("stalled")),
-      field("Person inside", seconds("intrusion")),
-      field("Thing on the road", seconds("debris")),
+      field("Any stay", number("dwell", "never")),
+      field("Vehicle standing still", number("stalled", "never")),
+      field("Person inside", number("intrusion", "never")),
+      field("Thing on the road", number("debris", "never")),
     ),
   );
 }

@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from ..boxes import SAME_PLACE, share_inside, share_of_smaller
 from .base import FrameContext
+from .speed import Place
 
 # A vehicle that was standing may be hidden for as long as it had stood there, but for no more
 # than this many seconds.
@@ -64,6 +65,7 @@ class Visit:
     standstills: list[Standstill]  # the same for the alerts: see _time_standstill()
     track_ids: dict[int, int] = field(default_factory=dict)  # track id -> last frame with it
     alerts: set[str] = field(default_factory=set)  # "dwell" and "intrusion", once reported
+    places: list[Place] = field(default_factory=list)  # where it was when, for its speed
 
     @classmethod
     def start(cls, track, now: Moment) -> Visit:
