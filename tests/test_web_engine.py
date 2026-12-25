@@ -151,6 +151,53 @@ def test_last_frame_and_open_visits_are_saved(dashboard, tmp_path):
     assert (tmp_path / "web.csv").read_text().count("\n50,") == 2  # both cars, in the last frame
 
 
+def test_average_speed_at_the_end(dashboard, tmp_path):
+    """Vehicles that are still in the zone when the video ends get a speed, too."""
+    zone = ZoneSpec("road", CORNERS, length=50)
+    Layout((320, 240), zones=[zone]).save(tmp_path / "road.layout.yaml")
+    engine = dashboard()
+    play(engine)
+    (sign,), (zone, *_) = engine.stats()["zones"], engine.analytics.analyzers
+    assert zone.average_speed is not None and sign["average_kmh"] == zone.average_speed
+
+
+def test_average_speeds_of_several_zones(dashboard):
+    zones = [
+        ZoneSpec("a", CORNERS, length=50),
+        ZoneSpec("b", CORNERS, length=100),
+        ZoneSpec("c", CORNERS),
+    ]
+    Layout((320, 240), zones=zones).save("road.layout.yaml")
+    engine = dashboard()
+    play(engine)
+    a, b, c = (zone["average_kmh"] for zone in engine.stats()["zones"])
+    assert b == pytest.approx(2 * a, abs=1) and c is None
+
+
+def test_new_layout_and_then_no_numbers(dashboard, blob_detector, monkeypatch):
+    """YOLO fails on every frame of the second run."""
+    Layout((320, 240), zones=[ZoneSpec("old", CORNERS)]).save("road.layout.yaml")
+    engine = dashboard()
+    play(engine)
+    engine.change_layout(Layout((320, 240), zones=[ZoneSpec("new", CORNERS)]))
+    monkeypatch.setattr(blob_detector, "detect", broken)
+    for _ in range(50):
+        with pytest.raises(RuntimeError):
+            engine.tick()
+    engine.tick()  # the end of the video
+    assert "out of memory" in engine.stats()["error"]
+
+
+def test_no_numbers_at_all(dashboard, blob_detector, monkeypatch):
+    engine = dashboard()
+    monkeypatch.setattr(blob_detector, "detect", broken)
+    for _ in range(50):
+        with pytest.raises(RuntimeError):
+            engine.tick()
+    engine.tick()  # the end of the video
+    assert engine.status() == "error"
+
+
 def test_video_plays_at_its_own_speed(dashboard):
     engine, ticks = dashboard(), []
     engine.tick = lambda: ticks.append(1)  # takes no time

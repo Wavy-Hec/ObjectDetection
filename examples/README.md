@@ -7,7 +7,10 @@
   shrunk to 960x540 and compressed again, and the sound was removed. The authors ask you to cite their
   paper "Pedestrian Crosswalks Surveillance: Mitigating 2D Occlusions through Monocular 3D
   Reconstruction" (SIBGRAPI 2026).
-- `roundabout.yaml`, `a1.yaml` and `a42.yaml` are the counting lines for clips in the
-  [README](../README.md#examples).
+- `roundabout.yaml` and `a42.yaml` are the counting lines for clips in the [README](../README.md#examples),
+  and `a1.yaml` for [another clip](../docs/examples.md#count-both-directions-of-a-highway).
+- `a42_speeds.yaml` and `sr57_speeds.yaml` have zones that measure speeds, for
+  [one of these clips](../docs/examples.md#speeds-in-both-directions) and for a
+  [live camera](../docs/live-cameras.md#a-highway-near-los-angeles).
 - `night.yaml` and `herd.yaml` are settings, for `--config`: one for dark roads and one for counting
   bison.

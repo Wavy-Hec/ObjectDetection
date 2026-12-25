@@ -17,8 +17,9 @@ below it on the `--strip`, and the doubtful ones with the video.
 | A42, 15 seconds | to Duisburg | 20 | 20 | 20 | 20 |
 | | to Dortmund | 16 | 16 | 16 | 16 |
 
-The first clip comes with FlowCount. The other two are linked in the README, and their
-lines are in [examples](../examples). To make the strips yourself:
+The first clip comes with FlowCount. The [A1](examples.md#count-both-directions-of-a-highway) and the
+[A42](examples.md#speeds-in-both-directions) are linked in more examples, and their lines are in
+[examples](../examples). To make the strips yourself:
 
 ```bash
 flowcount --input sample --strip runs/i580_strip.jpg
@@ -261,7 +262,104 @@ The movement is known here, so the correction can be checked. It was off by 0.4 
 before the knock and by 0.6 after it. In another minute, in which the light changed, it was 0.5 and
 3.1 pixels.
 
-## Speed
+## Speeds in km/h
+
+### On a street with loop detectors
+
+These videos show a street in Curitiba, Brazil, where loop detectors in the asphalt measured how fast
+the vehicles were ([dataset](https://pessoal.dainf.ct.utfpr.edu.br/rminetto/projects/vehicle-speed/) by
+Luvizon, Nassu and Minetto). They drove between 14 and 65 km/h. There are five videos, in good and in
+bad light and in the rain, and the script uses the first 100 seconds of each. Every lane has a zone of
+7 m, which was placed with the measurements of the road that come with the videos. The model is YOLO11n.
+
+```bash
+python scripts/evaluate_speed.py vehicle_speed_dataset
+```
+
+| Lane | Vehicles with a speed | On average | Half are within | 90% are within |
+|---|---|---|---|---|
+| 1 | 45 of 45 | 8.7% too low | 3.0 km/h (8%) | 4.5 km/h (12%) |
+| 2 | 106 of 111 | 4.8% too low | 1.9 km/h (4%) | 3.5 km/h (9%) |
+| 3 | 112 of 117 | 2.2% too low | 1.2 km/h (3%) | 2.8 km/h (6%) |
+| All | 263 of 273 | 4.4% too low | 1.8 km/h (4%) | 3.6 km/h (9%) |
+
+With `--detect-every 3`, half of the speeds are within 1.9 km/h and 90% within 4.2 km/h.
+
+To save time, the model had been exported to OpenVINO. On the first 20 seconds of each video, the original
+model gave nearly the same: 4.5% too low on average instead of 4.6%, and 90% within 4.3 km/h instead of 4.4.
+
+Motorcycles aren't in the table, because the loops miss more than half of them. Of the 11 they measured, 10
+got a speed, and one of those was 72 km/h instead of 53. FlowCount also measured 13 things that aren't labeled
+in the dataset. Two of them were hatches on the roofs of buses, at more than 80 km/h.
+
+All lanes are a bit too low, for at least two reasons:
+
+- **YOLO's boxes.** The camera is so close that the lower edge of a box moves a little on the vehicle while
+  it drives away. Compared with the edge of the shadow on the road, the boxes read 2 to 3% too low.
+- **The measurements of the road.** They were made for each lane on its own and don't fit together. With
+  those of lane 2, the speeds in lane 3 would be 3% lower. In lane 1, they change by 3 to 4% if the zone is
+  moved by 2 m.
+
+If the length of each zone is corrected by the average error in its lane, half of the speeds are within
+0.8 km/h (2%), and 90% within 2.1 km/h (5%). It is the same if that error comes from the other four videos.
+
+You can correct your own zone like that, too. Drive through it a few times at a steady speed, and compare with
+a GPS app. A car's speedometer isn't good enough, because it usually shows too much. If the GPS says 100 km/h
+and FlowCount 95, the length has to be 100/95 of what it is.
+
+Others have used these videos, too. They count how many speeds are between 3 km/h too low and 2 km/h too
+high. The [authors](https://pessoal.dainf.ct.utfpr.edu.br/rminetto/projects/vehicle-speed/Paper_ITS_final.pdf)
+reach 96%. They follow the license plates. [Kocur and Ftáčnik](https://arxiv.org/abs/2003.13137) reach
+92.7%, with another scale for each lane. FlowCount reaches 82%, and 94% with the corrected lengths. But
+they used many more videos than these 500 seconds.
+
+The vehicles needed about half a second for these 7 m. Long zones and speeds above 65 km/h haven't been
+compared with measured speeds.
+
+### At an intersection with laser scanners
+
+At an intersection in Ulm, Germany, laser scanners measured where the vehicles were
+([Ko-PER dataset](https://www.uni-ulm.de/in/mrm/forschung/datensaetze/)). How the camera stands is known,
+too, so the corners can be placed exactly. On 80 stretches of 15 m, on which vehicles drove 13 to 62 km/h, the
+speeds were right on average, and 90% were within 1.6 km/h (5%).
+
+These stretches also show why FlowCount takes the median of the speeds between all pairs of places:
+
+| Speed from | 90% are within |
+|---|---|
+| The median of all pairs of places | 1.6 km/h |
+| A straight line through all places | 2.3 km/h |
+| The first and the last place | 4.2 km/h |
+
+Each stretch follows the path of one vehicle, so this tested the method, and not a zone as you would draw
+it. The script for it isn't part of the project.
+
+### On the highway
+
+Nobody measured the real speeds in the clips of the highways, but two things can be checked.
+
+Heavy trucks in the EU have a [limiter](https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32002L0085)
+that doesn't let them go faster than 90 km/h. Three of them drive through this zone on the A1. It is six
+dashes or 108 m long:
+
+```bash
+flowcount --input a1.ogv --model yolo11m.pt --zone 330,928,1069,924,888,422,613,426 --length 108
+```
+
+They got 83, 85 and 90 km/h. The average of all vehicles in the zone was 109 km/h. So the length can't be
+much too long. It could still be too short, because trucks may drive slower than that.
+
+The second check is about the boxes. On the A1 and the A42, the sun is high, and the shadow under a
+vehicle has a sharp edge that lies on the road. This edge was looked for near the lower edge of YOLO11m's
+boxes and followed through four zones: the one above, the two in
+[examples/a42_speeds.yaml](../examples/a42_speeds.yaml), and `972,390,1161,400,1056,333,920,326` with 72 m
+on the other side of the A1. For 95 vehicles, half of FlowCount's speeds were within 0.7 km/h
+of it, and 90% within 2.4 km/h. This doesn't check the lengths, because both used the same. The script for
+it isn't part of the project.
+
+At night, no speeds have been checked.
+
+## Computing time
 
 `scripts/bench.py` makes both tables. The numbers depend on your computer, above all on
 whether it has a GPU. These are from a cloud server with 4 CPU cores (Intel Xeon, 2.1 GHz)

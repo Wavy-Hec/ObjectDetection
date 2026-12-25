@@ -202,7 +202,9 @@ class HlsSource(StreamSource):
         ok, frame = super().read()
         if ok:
             self._wait_for_its_turn(self.cap.get(cv2.CAP_PROP_POS_MSEC) / 1000)
-            self.timestamp = time.time()
+            # When it was due, not when it came. Otherwise vehicles would seem to drive faster
+            # while the video catches up.
+            self.timestamp = time.time() - (time.monotonic() - self._due)
         return ok, frame
 
     def _wait_for_its_turn(self, time_in_stream: float) -> None:

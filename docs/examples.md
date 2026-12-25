@@ -3,10 +3,13 @@
 The [README](../README.md#examples) has the most common ones. Most of the numbers here come from the
 same clips. On Windows, write each command on one line, without the `\`.
 
+- [Count both directions of a highway](#count-both-directions-of-a-highway)
 - [Count many videos](#count-many-videos)
 - [Vehicles per hour](#vehicles-per-hour)
 - [How long does each car stop?](#how-long-does-each-car-stop)
 - [Crossings over time, with pandas](#crossings-over-time-with-pandas)
+- [Speeds in both directions](#speeds-in-both-directions)
+- [How long is the zone?](#how-long-is-the-zone)
 - [Send alerts to another program](#send-alerts-to-another-program)
 - [Find things that lie on the road](#find-things-that-lie-on-the-road)
 - [A camera that sways in the wind](#a-camera-that-sways-in-the-wind)
@@ -14,6 +17,20 @@ same clips. On Windows, write each command on one line, without the `\`.
 - [Count something else](#count-something-else)
 - [Make it faster without a GPU](#make-it-faster-without-a-gpu)
 - [Use it from Python](#use-it-from-python)
+
+## Count both directions of a highway
+
+[This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv)
+shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The lines for it are in
+[examples/a1.yaml](../examples/a1.yaml).
+
+```bash
+flowcount --input a1.ogv --layout examples/a1.yaml --model yolo11s.pt
+```
+
+![The A1 from a bridge. A truck and a car have just been counted, with 37 oncoming and 19 leaving so far.](../assets/a1.jpg)
+
+In 28 seconds, FlowCount counts 41 oncoming and 22 leaving vehicles.
 
 ## Count many videos
 
@@ -116,6 +133,75 @@ timestamp
 30.0               1          4
 40.0               3          3
 ```
+
+## Speeds in both directions
+
+On the A42 in Oberhausen, traffic flows in one direction and is jammed in the other. Save
+[this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv)
+as `a42.ogv`. It is the one from the README, now with a zone on each side that has a known length:
+
+```bash
+flowcount --input a42.ogv --layout examples/a42_speeds.yaml --model yolo11s.pt \
+    --export-csv runs/a42.csv
+```
+
+![A highway with a blue zone on each side. Oncoming traffic is at 90 km/h on average, and the traffic jam on the other side at 40 km/h.](../assets/a42_speeds.webp)
+
+```python
+import pandas as pd
+
+events = pd.read_csv("runs/a42_events.csv")
+speeds = events.dropna(subset="speed_kmh").groupby("where").speed_kmh
+print(speeds.describe(percentiles=[0.5, 0.85]).round(1).to_string())
+```
+
+```text
+             count  mean   std   min   50%    85%    max
+where
+to Dortmund   18.0  45.1   9.4  30.9  42.4   57.4   60.7
+to Duisburg   20.0  88.9  15.2  55.2  92.6  105.1  107.9
+```
+
+85 of 100 vehicles don't drive faster than the speed in the column `85%`. Traffic engineers use it to
+judge speed limits.
+
+If a camera runs for days, the database gives the average for every hour:
+
+```sql
+SELECT strftime('%Y-%m-%d %H:00', timestamp, 'unixepoch', 'localtime') AS hour,
+       json_extract(data, '$.zone') AS zone,
+       round(avg(json_extract(data, '$.speed_kmh'))) AS average_kmh
+FROM events
+WHERE kind = 'zone_exit'
+GROUP BY hour, zone;
+```
+
+## How long is the zone?
+
+The dashes between the lanes are a good ruler, because they repeat at a fixed distance. This is the
+distance from the start of one dash to the start of the next, on highways:
+
+| Where | Distance |
+|---|---|
+| United States, [most states](https://mdl.mndot.gov/_flysystem/fedora/2025-03/2024-34.pdf) | 40 feet (12.2 m) |
+| [California](https://dot.ca.gov/-/media/dot-media/programs/safety-programs/documents/ca-mutcd/2026/2026-camutcd-2026-3a-a11y.pdf) | 48 feet (14.6 m) |
+| Idaho, Michigan, Minnesota, Wisconsin | 50 feet (15.2 m) |
+| Oklahoma | 45 feet (13.7 m) |
+| Kansas | 32 feet (9.8 m) |
+| [Germany](https://epflicht.ulb.uni-bonn.de/download/pdf/511975), [Austria](https://www.ris.bka.gv.at/Dokumente/Bundesnormen/NOR12156334/NOR12156334.pdf) | 18 m |
+| [France](https://equipementsdelaroute.cerema.fr/IMG/pdf/iisr_7epartie_vc_20250404.pdf) | 13 m |
+| [United Kingdom](https://assets.publishing.service.gov.uk/media/5c4ace6ded915d38a0611abc/traffic-signs-manual-chapter-05.pdf) | 9 m |
+
+The American distances were checked on aerial pictures of highways in 17 states. 15 of them keep to their
+official distance. In Oklahoma it should be 48 feet and in Connecticut 24, but the dashes there were 45 and
+40 feet apart. At exits and intersections, and on city streets, they are closer together.
+
+- Put both ends of the zone at the start of a dash, and take at least three or four dashes. If you are off by
+  one foot, that is 2.5% over a single dash of 40 feet, but only 0.6% over four.
+- If you can, measure the same dashes on a map with aerial pictures, such as Google Earth. In a video, 40 feet
+  look just like 48. But if you enter 40 where it is 48, a car at 100 km/h shows as 83.
+- Where there are no dashes, measure the length on such a map, or
+  [drive through the zone](benchmarks.md#speeds-in-kmh) at a steady speed.
 
 ## Send alerts to another program
 

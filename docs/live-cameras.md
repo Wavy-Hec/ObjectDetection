@@ -25,7 +25,8 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
 
 ![A highway with the paths of all vehicles in white, and a yellow line across each side of the road.](../assets/live.jpg)
 
-It proposes a line for each direction. Now count with them for ten minutes. Leave out `--stop-after` to
+It proposes a line for each direction, and names it after the way in which the vehicles drive in the picture.
+Now count with them for ten minutes. Leave out `--stop-after` to
 keep going:
 
 ```bash
@@ -33,8 +34,8 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
     --layout runs/sr57.yaml --stop-after 600 --export-db runs/sr57.db
 ```
 
-On the afternoon of December 24, this counted 904 vehicles on the left and 1,193 on the right, and none in
-the wrong direction. That was on 4 processor cores without a graphics card, where YOLO can keep up with
+On the afternoon of December 24, this counted 904 vehicles that drove to the left, which is south here, and
+1,193 that drove to the right. None went the wrong way. That was on 4 processor cores without a graphics card, where YOLO can keep up with
 every second frame.
 
 One minute of this camera was also recorded and counted by eye. With YOLO on every second frame, FlowCount
@@ -47,6 +48,20 @@ got these numbers:
 
 The missed cars were dark, far away or behind another one. YOLO11m found them all, but it needs a graphics
 card to keep up with the camera.
+
+To see how fast they drive, use [examples/sr57_speeds.yaml](../examples/sr57_speeds.yaml). It has a zone on
+each side of the road, with a [known length](examples.md#how-long-is-the-zone):
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --layout examples/sr57_speeds.yaml
+```
+
+![Both sides of the highway from above, each with a blue zone. The labels say 118 km/h on average northbound and 114 km/h southbound.](../assets/live_speeds.jpg)
+
+In 200 seconds on the morning of December 24, the average was 114 km/h northbound and 115 km/h southbound. The
+camera can be turned at any time, and then the zones are no longer on these lanes. So compare your picture with
+this one first.
 
 After dark, add `--config examples/night.yaml`. There is a
 [picture of this road after sunset](../README.md#count-in-the-dark).
@@ -62,7 +77,7 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/EB90StateCollege.stream/playlis
     --stop-after 480 --export-csv runs/light.csv
 ```
 
-![A large intersection. Vehicles wait at a red light, in a zone that has turned red, while others turn.](../assets/red_light.jpg)
+![A large intersection. The light has turned green, and the vehicles that waited drive off. Their zone turns from red to blue.](../assets/red_light.webp)
 
 FlowCount reports when three vehicles stand still, and when they are gone again. In these eight minutes,
 three queues came and went:

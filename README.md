@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml/badge.svg)](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml)
 
-FlowCount counts traffic in a video, or live from a webcam, an IP camera or a public camera on the web. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It can also tell you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
+FlowCount counts traffic in a video, or live from a webcam, an IP camera or a public camera on the web. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It also measures speeds, and tells you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
 
 ![A highway with cars in white boxes. Two yellow lines count them as they cross.](assets/i580.webp)
 
@@ -69,6 +69,11 @@ flowcount-web
 
 ## Examples
 
+- Count [your own video](#count-your-own-video), [with a camera](#count-with-a-camera), [a live highway](#count-a-live-highway), [in the dark](#count-in-the-dark), [at a roundabout](#count-at-a-roundabout), or [a herd of bison](#count-a-herd-of-bison)
+- Measure [speeds](#measure-speeds) and [how long a red light lasts](#see-how-long-a-red-light-lasts)
+- Get an alert when [a vehicle stops](#get-an-alert-when-a-vehicle-stops) or [a driver goes the wrong way](#report-wrong-way-drivers)
+- [Check the count by eye](#check-the-count-by-eye), [save the numbers](#save-the-numbers), and [see where vehicles spend their time](#see-where-vehicles-spend-their-time)
+
 On Windows, write each command on one line, without the `\`.
 
 ### Count your own video
@@ -79,9 +84,7 @@ flowcount --input traffic.mp4
 
 This counts what crosses the middle of the picture. Downwards is "in", upwards is "out".
 
-### Choose where to count
-
-A line goes from one point to another: `x1,y1,x2,y2`, in percent of the picture or in pixels. You can add several, for example one for each side of the road:
+To count somewhere else, add a line. It goes from one point to another, `x1,y1,x2,y2`, in percent of the picture or in pixels. You can add several, for example one for each side of the road:
 
 ```bash
 flowcount --input traffic.mp4 --count-line 0,60%,45%,60% --count-line 55%,60%,100%,60%
@@ -89,7 +92,7 @@ flowcount --input traffic.mp4 --count-line 0,60%,45%,60% --count-line 55%,60%,10
 
 The arrows next to the counts show which way is "in". To swap in and out, swap the two points.
 
-It is easier to draw lines with the mouse. Open the video in the [dashboard](#the-dashboard), draw them there and save. Both commands use them for this video from then on.
+It is easier to draw lines with the mouse. Open the video in the [dashboard](#the-dashboard), draw them there and save. From then on, `flowcount` uses them for this video, too.
 
 ### Count with a camera
 
@@ -110,43 +113,29 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
     --stop-after 60 --learn-layout runs/sr57.yaml
 ```
 
-![A highway with the paths of all vehicles in white, and a yellow line across each side of the road.](assets/live.jpg)
-
-For a minute, FlowCount only watches where the vehicles drive. Then it proposes a line for each direction, and saves this picture. That works with a video, too. Now count with these lines:
+For a minute, FlowCount only watches where the vehicles drive. Then it proposes a line for each direction, and names it after the way the vehicles drive in the picture. That works with a video, too. Now count with these lines:
 
 ```bash
 flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
     --layout runs/sr57.yaml
 ```
 
+![A highway with four lanes on each side. Two yellow lines count the vehicles in each direction as they cross.](assets/live.webp)
+
 There are [more live cameras](docs/live-cameras.md), such as city traffic in Seattle, a bridge over the Mississippi and a mountain road.
 
 ### Count in the dark
 
-This is the same highway, 40 minutes after sunset:
-
-![The highway after sunset. Only the lights of the cars can be seen. Their paths are drawn in white, and a yellow line crosses each side of the road.](assets/night.jpg)
-
-In the dark, YOLO is less sure of what it sees. [examples/night.yaml](examples/night.yaml) tells FlowCount to trust weaker detections. Use it with the lines from above:
+This is the same highway, 40 minutes after sunset. In the dark, YOLO is less sure of what it sees. [examples/night.yaml](examples/night.yaml) tells FlowCount to trust weaker detections. Use it with the lines from above:
 
 ```bash
 flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
     --layout runs/sr57.yaml --config examples/night.yaml
 ```
 
+![The highway under an orange sky. Only the lights of the cars can be seen, and most of the near ones have a box. Two yellow lines count them.](assets/night.webp)
+
 On two dark roads with 341 vehicles, FlowCount missed 93 with these settings and 164 without them. Leave them out where there is enough light, because FlowCount then also counts more [things that aren't vehicles](docs/benchmarks.md#in-the-dark), and some vehicles twice.
-
-### Count both directions of a highway
-
-[This clip](https://commons.wikimedia.org/wiki/File:Gevelsberg_-_A1_(Br%C3%BCcke_Eichholzstra%C3%9Fe)_(0)_02_ies.ogv) shows the A1 near Gevelsberg in Germany. Save it as `a1.ogv`. The lines for it are in [examples/a1.yaml](examples/a1.yaml).
-
-```bash
-flowcount --input a1.ogv --layout examples/a1.yaml --model yolo11s.pt
-```
-
-![The A1 from a bridge. A truck and a car have just been counted, with 37 oncoming and 19 leaving so far.](assets/a1.jpg)
-
-In 28 seconds, FlowCount counts 41 oncoming and 22 leaving vehicles.
 
 ### Count at a roundabout
 
@@ -157,7 +146,7 @@ flowcount --input examples/roundabout.mp4 --layout examples/roundabout.yaml --mo
     --classes car truck bus motorcycle bicycle
 ```
 
-![A small roundabout with a green island and a yellow line across three of its arms.](assets/roundabout.jpg)
+![A small roundabout with a green island. Cars, motorcycles and bicycles have boxes, and a yellow line across each of three arms counts them.](assets/roundabout.webp)
 
 ```text
 main road                in    out
@@ -183,13 +172,37 @@ flowcount --input https://www.nps.gov/nps-audiovideo/legacy/yell/F997403B-155D-4
     --classes cow sheep bear horse --config examples/herd.yaml --count-line 62%,92%,62%,58%
 ```
 
-![Five bison walk past a stone arch, close together. Each has a box, and eight have been counted so far.](assets/bison.jpg)
+![Bison walk out of a stone arch, one close behind the other, with boxes around them. A yellow line counts them.](assets/bison.webp)
 
 14 bison leave Yellowstone, and FlowCount counts 14. YOLO doesn't know bison and calls them cows or sheep, which is what [herd.yaml](examples/herd.yaml) is for. The video is played directly from the website of the National Park Service.
 
+### Measure speeds
+
+FlowCount can measure how fast vehicles drive if it knows how long a piece of the road is. Put a zone with four corners there, with its ends straight across the road, and give its length in meters:
+
+```bash
+flowcount --input sample --zone 401,474,735,465,837,324,585,333 --length 58.5
+```
+
+![A blue zone covers three lanes of the highway. When a vehicle leaves it, its speed appears above it.](assets/speeds.webp)
+
+```text
+truck 38 left zone1 after 3 s at 95 km/h
+...
+zone1                    38 visits, longest 3 s, 114 km/h on average
+```
+
+The dashes between the lanes are a good ruler. On highways in California, they repeat every 48 feet. This zone goes from one dash to the fourth one after it, so it is 192 feet or 58.5 m long. In other places, the dashes have [other distances](docs/examples.md#how-long-is-the-zone).
+
+It is easier in the [dashboard](#the-dashboard). Drag the corners of the zone to the dashes, type the length and save:
+
+![In the dashboard, someone adds a zone, drags its corners to the dashes on the road and enters 58.5 meters. Then the speeds of the vehicles appear.](assets/draw_zone.webp)
+
+If you have several zones, give each its own `--length`, or one for all of them. With a zone on each side of a highway, you can see [a traffic jam in one direction](docs/examples.md#speeds-in-both-directions). With `--export-csv`, the speeds are in the events file, as `speed_kmh`. They are always in km/h. Multiply them by 0.62 to get mph.
+
 ### Get an alert when a vehicle stops
 
-A zone is an area with three or more corners. This one is on the shoulder of the road in the sample clip:
+A zone can also watch a place, and it can have any shape with three or more corners. This one is on the shoulder of the road in the sample clip:
 
 ```bash
 flowcount --input sample --zone 26%,64%,39%,44%,45%,47%,33%,64% --stalled
@@ -201,13 +214,13 @@ truck 13 has stood still in zone1 for 10 s
 
 `--stalled` reports vehicles that stand still. `--intrusion` reports people, `--dwell 60` anything that stays for 60 seconds, and `--debris` [things that lie on the road](docs/examples.md#find-things-that-lie-on-the-road).
 
-If three or more vehicles stand still, that is a queue, and it gets one alert. In [this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv) of the A42 in Oberhausen, drivers are waiting on the shoulder:
+If three or more vehicles stand still, that is a queue, and it gets one alert. In [this clip](https://commons.wikimedia.org/wiki/File:Oberhausen_-_A42_(Fu%C3%9Fg%C3%A4ngerbr%C3%BCcken_OLGA-Park-NeueMitte)_(0)_01_ies.ogv) of the A42 in Oberhausen, drivers are waiting on the shoulder. Save it as `a42.ogv`:
 
 ```bash
 flowcount --input a42.ogv --layout examples/a42.yaml --model yolo11s.pt
 ```
 
-![Nine vehicles stand on the shoulder, in a zone that has turned red.](assets/a42.jpg)
+![Traffic passes nine vehicles that stand on the shoulder. Their zone turns from blue to red.](assets/a42.webp)
 
 With `--record-alerts runs/alerts` you also get a video clip of each alert. `--alert-webhook` [sends them to another program](docs/examples.md#send-alerts-to-another-program).
 
@@ -220,7 +233,7 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/EB90StateCollege.stream/playlis
     --zone 18%,42%,49%,40%,35%,24%,17%,24% --stalled 5
 ```
 
-![A large intersection. Vehicles wait at a red light, in a zone that has turned red, while others turn.](assets/red_light.jpg)
+![A large intersection. The light has turned green, and the vehicles that waited drive off. Their zone turns from red to blue.](assets/red_light.webp)
 
 ```text
 3 vehicles stand still in zone1
@@ -254,17 +267,17 @@ flowcount --input sample --no-display --export-csv runs/i580.csv --export-db run
 `runs/i580_events.csv` has a row for everything that happened:
 
 ```text
-timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s
-0.133,3,zone_enter,13,car,shoulder,,
-0.601,10,line_cross,6,car,eastbound,in,
-2.269,35,line_cross,1,car,eastbound,in,
-2.669,41,line_cross,3,car,westbound,in,
-2.736,42,line_cross,17,car,eastbound,in,
+timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s,speed_kmh
+0.133,3,zone_enter,13,car,shoulder,,,
+0.601,10,line_cross,6,car,eastbound,in,,
+2.269,35,line_cross,1,car,eastbound,in,,
+2.669,41,line_cross,3,car,westbound,in,,
+2.736,42,line_cross,17,car,eastbound,in,,
 ...
-20.153,303,stalled,13,truck,shoulder,,20.02
+20.153,303,stalled,13,truck,shoulder,,20.02,
 ```
 
-`runs/i580.csv` has the position and speed of every vehicle in every frame. The next run with the same name replaces both files. The database keeps every run. There are [examples for SQL and pandas](docs/examples.md#count-many-videos).
+`runs/i580.csv` has the position of every vehicle in every frame, and its speed in pixels per frame. The next run with the same name replaces both files. The database keeps every run. There are [examples for SQL and pandas](docs/examples.md#count-many-videos).
 
 ### See where vehicles spend their time
 
@@ -280,9 +293,9 @@ flowcount --input sample --heatmap runs/heatmap.jpg
 
 `flowcount --help` and `flowcount-web --help` list all options. To change a default, put a [config.yaml](config.yaml) in the folder you start the command from. An option wins over the file.
 
-## How well it counts
+## How accurate it is
 
-These are the three highway clips above, counted by eye and by FlowCount:
+These three highway clips were counted by eye and by FlowCount. The I-580 is the clip that comes with FlowCount, the A42 is the one with the [queue on the shoulder](#get-an-alert-when-a-vehicle-stops), and the A1 is [another one from Germany](docs/examples.md#count-both-directions-of-a-highway):
 
 | Clip | Direction | By eye | YOLO11n | YOLO11s | YOLO11m |
 |---|---|---|---|---|---|
@@ -301,6 +314,8 @@ A larger model finds more, also of the hidden vehicles: YOLO11m missed 56 instea
 
 On 4 CPU cores without a GPU, YOLO11n runs at 25 frames a second and YOLO11s at 14. With `--detect-every 2` it is about twice as fast, but misses more fast vehicles. On an Intel processor it also helps to [export the model to OpenVINO](docs/examples.md#make-it-faster-without-a-gpu).
 
+The speeds were compared with loop detectors in the asphalt of a street in Brazil, where vehicles drove 14 to 65 km/h. They were 4% too low on average, and 90% of them were at most 9% off. That is good enough to compare directions or hours, but not for fines. The [measurements](docs/benchmarks.md#speeds-in-kmh) show where the error comes from.
+
 ## The dashboard
 
 ```bash
@@ -310,7 +325,7 @@ flowcount-web --input 0 --live
 
 ![The dashboard, with the video on the left and the counts on green and red road signs on the right.](assets/dashboard.webp)
 
-With "Edit lines and zones" you can draw on the picture. Drag the white points, name each line and zone, and choose what gets an alert. When you save, a video is counted again from the beginning. A camera goes on counting, and lines you didn't move keep their count.
+With "Edit lines and zones" you can draw on the picture. Drag the white points, name each line and zone, and choose what gets an alert. A zone with four corners and a length measures speeds. When you save, a video is counted again from the beginning. A camera goes on counting, and lines you didn't move keep their count.
 
 Lines and zones are saved in a small file. For `traffic.mp4` it is `traffic.layout.yaml`, in the folder you start the command from. You can also write it by hand:
 
@@ -326,6 +341,9 @@ zones:
     stalled: 20         # report a vehicle that stands still for 20 seconds
     intrusion: 2        # report a person who is there for 2 seconds
     debris: 30          # report a thing that lies there for 30 seconds
+  - name: right lanes
+    points: [[401, 474], [735, 465], [837, 324], [585, 333]]
+    length: 58.5        # its real length in meters, to measure speeds
 ```
 
 Only your own computer can open the page. With `--host 0.0.0.0` others in your network can open it too, at `http://<address of your computer>:8000`. With `--read-only` nobody can change your lines there. There is no password, so don't put it on the internet like this.
@@ -343,7 +361,7 @@ YOLO11 finds the vehicles in each frame. A tracker written for this project, bas
 - [One vehicle, from the video to the count](docs/one-vehicle.md) follows a car through the code. Start here.
 - [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
 - [Every number and rule](docs/rules.md) lists everything that is built in.
-- [Measurements](docs/benchmarks.md) has the speed and the counts.
+- [Measurements](docs/benchmarks.md) shows how accurate the counts and the speeds are, and how long the computing takes.
 - [If something looks wrong](docs/troubleshooting.md) helps with the usual problems.
 
 ## Development
@@ -357,7 +375,7 @@ mypy flowcount
 
 The tests take about half a minute and don't need YOLO.
 
-Next I'd like to add real speeds in km/h using camera calibration, and to fine-tune YOLO11 on a traffic dataset.
+Next I'd like to fine-tune YOLO11 on a traffic dataset.
 
 ## Credits and license
 

@@ -179,6 +179,18 @@ def test_zone():
     assert 80 < bottom <= 100  # just above the zone
 
 
+def test_label_stays_out_of_the_zone_next_to_it():
+    """Its first place is taken, and below its own zone it would be in the other one."""
+    left_zone = [(100, 100), (500, 100), (500, 600), (100, 600)]
+    right_zone = [(300, 110), (900, 110), (900, 300), (510, 300)]
+    canvas = road()
+    canvas.zone(left_zone, "northbound   3 inside   118 km/h on average")
+    canvas.zone(right_zone, "southbound   3 inside")
+    canvas.write_labels()
+    _, (left, _, right, bottom) = canvas._labels
+    assert left > 500 and right <= 901 and bottom <= 110
+
+
 def test_labels_do_not_overlap():
     canvas = road()
     canvas.zone([(300, 200), (600, 200), (600, 400), (300, 400)], "shoulder   1 inside")
@@ -211,3 +223,14 @@ def test_shapes(scale):
     canvas = road()
     canvas.shapes([Detection([100, 100, 200, 200], "car", 0.9, mask=mask)])
     assert canvas.frame[150, 150].min() > 90 and (canvas.frame[300, 300] == 90).all()
+
+
+def test_measured_speed_is_always_shown():
+    """Next to the name if there is room, or else alone."""
+    near, far = CAR, track(2, [900, 200, 930, 220])
+    canvas = road()
+    canvas.names([near, far], speeds={1: 97.4, 2: 101.6})
+    wanted = road()
+    for text, (left, top) in {"car 1  97 km/h": (400, 300), "102 km/h": (900, 200)}.items():
+        wanted.label(text, [(left, top - wanted.label_size(text)[1])])
+    assert np.array_equal(canvas.frame, wanted.frame)

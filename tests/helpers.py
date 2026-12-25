@@ -12,10 +12,10 @@ def track(number, box, label="car", **more):
     return Track(number, list(box), label, **known)
 
 
-def watch(analyzer, frames, fps=10):
+def watch(analyzer, frames, fps=10, first=0):
     """Show an analyzer one list of tracks per frame. Returns the events."""
     events = []
-    for i, tracks in enumerate(frames):
+    for i, tracks in enumerate(frames, first):
         events += analyzer.update(FrameContext(tracks, i, i / fps))
     return events
 

@@ -55,7 +55,7 @@ class Pipeline:
             detect_every: Run the detector only on every Nth frame. In between,
                 the tracker predicts the boxes.
             show_trails: Draw the path each vehicle took.
-            show_speed: Write each vehicle's speed next to its name.
+            show_speed: Also write each vehicle's speed in pixels per frame.
         """
         self.detector = detector
         self.tracker = tracker
@@ -68,6 +68,7 @@ class Pipeline:
         self._finished_at: deque[float] = deque(maxlen=30)
         # track id -> (what happened to it, at which frame), for its color
         self._happened: dict[int, tuple[str, int]] = {}
+        self._speeds: dict[int, float] = {}  # track id -> its real speed, once it is measured
 
     def process_frame(
         self, frame: np.ndarray, *, annotate: bool = True, timestamp: float | None = None
@@ -93,13 +94,21 @@ class Pipeline:
         events = self.analytics_manager.update(
             FrameContext(tracks, self.frame_index, timestamp, frame)
         )
-        for event in events:
-            if event.kind in ("line_cross", "wrong_way"):
-                self._happened[event.track_id] = (event.kind, self.frame_index)
+        self._remember(events, {track.id for track in tracks})
 
         picture = self._draw(frame.copy(), tracks, detections) if annotate else frame
         self.analytics_manager.record(picture, events, timestamp)
         return ProcessResult(picture, self.frame_index, tracks, detections, events, self._fps())
+
+    def _remember(self, events: list[Event], in_view: set[int]) -> None:
+        """Note what the picture has to show, and forget the vehicles that are gone."""
+        for event in events:
+            if event.kind in ("line_cross", "wrong_way"):
+                self._happened[event.track_id] = (event.kind, self.frame_index)
+            if "speed_kmh" in event.data:
+                self._speeds[event.track_id] = event.data["speed_kmh"]
+        self._happened = {i: what for i, what in self._happened.items() if i in in_view}
+        self._speeds = {i: speed for i, speed in self._speeds.items() if i in in_view}
 
     def _fps(self) -> float:
         """The average over the last 30 frames. Call it once per frame."""
@@ -111,17 +120,15 @@ class Pipeline:
         self, picture: np.ndarray, tracks: list[Track], detections: list[Detection]
     ) -> np.ndarray:
         canvas = Canvas(picture)
-        marks = self._marks(tracks)
+        marks = self._marks()
         canvas.shapes(detections)
         canvas.boxes(tracks, marks, self.show_trails)
         self.analytics_manager.draw(canvas)  # after the boxes, so that they don't hide the counts
-        canvas.names(tracks, marks, self.show_speed)
+        canvas.names(tracks, marks, self.show_speed, self._speeds)
         return picture
 
-    def _marks(self, tracks: list[Track]) -> dict[int, str]:
+    def _marks(self) -> dict[int, str]:
         """{track id: "counted" or "wrong_way"} for the vehicles to color."""
-        in_view = {t.id for t in tracks}
-        self._happened = {i: what for i, what in self._happened.items() if i in in_view}
         return {
             track_id: "wrong_way" if kind == "wrong_way" else "counted"
             for track_id, (kind, frame) in self._happened.items()

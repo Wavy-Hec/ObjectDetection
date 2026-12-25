@@ -300,7 +300,7 @@ def web_camera(capture, monkeypatch):
 
     clock = Clock()
     monkeypatch.setattr(time, "time", lambda: clock.now)
-    monkeypatch.setattr(time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(time, "monotonic", lambda: clock.now - 900)  # counts from another start
     monkeypatch.setattr(time, "sleep", clock.wait)
     monkeypatch.setattr(capture, "__init__", lambda self, *address: clock.connect(self, *address))
     monkeypatch.setattr(capture, "read", lambda self: clock.read(self))
@@ -316,12 +316,19 @@ def test_web_camera_plays_at_the_speed_it_filmed(web_camera):
 
 
 def test_piece_that_comes_a_little_late(web_camera):
-    """After that, the video plays faster until it is on time again."""
+    """After that, the video plays faster until it is on time again. But the frames keep the times
+    at which they were filmed, or vehicles would seem to drive faster, too.
+    """
     web_camera.late = {100: 2}
-    times = times_of(web_camera.open(), 300)
-    assert times[100] == pytest.approx(1005.96)
-    assert np.diff(times[100:240]) == pytest.approx(1 / 25 / 1.5)
-    assert times[-20:] == pytest.approx(1000 + np.arange(280, 300) / 25)
+    source, shown, times = web_camera.open(), [], []
+    for _ in range(300):
+        assert source.read()[0]
+        shown.append(web_camera.now)
+        times.append(source.timestamp)
+    assert shown[100] == pytest.approx(1005.96)
+    assert np.diff(shown[100:240]) == pytest.approx(1 / 25 / 1.5)
+    assert shown[-20:] == pytest.approx(1000 + np.arange(280, 300) / 25)
+    assert times == pytest.approx(1000 + np.arange(300) / 25)
 
 
 def test_piece_that_comes_much_too_late(web_camera):

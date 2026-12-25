@@ -74,6 +74,7 @@ class PageStats:
                     "name": zone.name,
                     "inside": zone.inside,
                     "longest_s": round(zone.longest_stay, 1),
+                    "average_kmh": zone.average_speed,
                     "alert": zone.alert,
                 }
                 for zone in zones

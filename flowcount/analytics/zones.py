@@ -20,6 +20,7 @@ from ..boxes import SAME_PLACE, is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
 from .debris import RoadWatch
+from .speed import Speedometer, is_cut_off, is_four_sided
 from .stalls import StallWatch
 from .visits import Moment, Stopwatch, Visit
 
@@ -42,6 +43,7 @@ class Zone(Analyzer):
         intrusion_alert_s: float | None = None,
         debris_alert_s: float | None = None,
         grace_frames: int = 30,
+        length: float | None = None,
     ):
         """
         Args:
@@ -53,9 +55,13 @@ class Zone(Analyzer):
             debris_alert_s: Report a thing that lies there for this many seconds.
             grace_frames: Keep a visit open at least this long while the vehicle
                 can't be seen. One that was standing may be hidden for longer.
+            length: The zone's real length in meters, in the direction in which vehicles
+                drive, to measure their speeds. This needs four corners.
         """
         if len(polygon) < 3:
             raise ValueError("a zone needs at least 3 points")
+        if length and not is_four_sided(polygon):
+            raise ValueError("a zone with a length needs four corners in order, without a dent")
         self.polygon = polygon
         self.name = name
         self.dwell_alert_s = dwell_alert_s
@@ -63,6 +69,7 @@ class Zone(Analyzer):
         self.intrusion_alert_s = intrusion_alert_s
         self.debris_alert_s = debris_alert_s
         self.grace_frames = grace_frames
+        self.length = length
         self.visits = 0
         self.longest_visit_s = 0.0
         self._outline = np.array(polygon, dtype=np.float32).reshape(-1, 1, 2)
@@ -70,6 +77,9 @@ class Zone(Analyzer):
         self._stalls = StallWatch()
         self._road = RoadWatch(polygon)
         self._stopwatch = Stopwatch()
+        self._speedometer = Speedometer(polygon, length) if length else None
+        self._measured = 0  # how many vehicles got a speed
+        self._sum_of_speeds = 0.0
         self._first_boxes: dict[int, list[float]] = {}  # track id -> its box when it appeared
 
     @property
@@ -81,6 +91,11 @@ class Zone(Analyzer):
     def longest_stay(self) -> float:
         """The longest stay of the vehicles inside right now, in seconds."""
         return max((visit.stay for visit in self._open), default=0.0)
+
+    @property
+    def average_speed(self) -> int | None:
+        """In km/h, of all vehicles that were measured."""
+        return round(self._sum_of_speeds / self._measured) if self._measured else None
 
     @property
     def alert(self) -> str | None:
@@ -116,7 +131,7 @@ class Zone(Analyzer):
         events = []
         visit = next((v for v in self._open if track.id in v.track_ids), None)
         if visit is None:
-            if track.time_since_update > 0 or self._depth(track) < 0:
+            if not self._is_seen_inside(track):
                 return []  # outside, or only predicted to be inside
             visit = self._find_by_place(track, ctx)
         if visit is None:
@@ -127,6 +142,8 @@ class Zone(Analyzer):
 
         has_left = self._has_left(track, visit)
         visit.update(track, now)
+        if self._speedometer and self._shows_the_place(track, visit, ctx):
+            self._speedometer.add(visit.places, now.seconds, foot(track))
         if has_left:
             del visit.track_ids[track.id]
             # If YOLO drew two boxes on this vehicle, the other one may still be inside.
@@ -137,8 +154,18 @@ class Zone(Analyzer):
 
     def _depth(self, track) -> float:
         """Pixels from the zone's edge to where the vehicle is. Negative outside the zone."""
-        x1, _, x2, y2 = track.bbox
-        return cv2.pointPolygonTest(self._outline, ((x1 + x2) / 2, y2), True)
+        return cv2.pointPolygonTest(self._outline, foot(track), True)
+
+    def _is_seen_inside(self, track) -> bool:
+        return track.time_since_update == 0 and self._depth(track) >= 0
+
+    def _shows_the_place(self, track, visit: Visit, ctx: FrameContext) -> bool:
+        """True if this frame shows where on the road the vehicle of a visit is."""
+        return (
+            track.id == visit.track_id
+            and self._is_seen_inside(track)
+            and not is_cut_off(track.bbox, ctx.frame)
+        )
 
     def _has_left(self, track, visit: Visit) -> bool:
         """True if YOLO detected the vehicle outside, and away from where it stood."""
@@ -211,7 +238,15 @@ class Zone(Analyzer):
     def _close(self, visit: Visit) -> Event:
         self._open.remove(visit)
         self.longest_visit_s = max(self.longest_visit_s, visit.stay)
-        return self._event("zone_exit", visit)
+        event = self._event("zone_exit", visit)
+        # People also cross the road, and its width isn't known.
+        if self._speedometer and visit.class_label != "person":
+            speed = self._speedometer.speed(visit.places)
+            if speed is not None:
+                self._measured += 1
+                self._sum_of_speeds += speed
+                event.data["speed_kmh"] = round(speed, 1)
+        return event
 
     def finish(self) -> list[Event]:
         """Close all open visits at the end of the video."""
@@ -237,13 +272,24 @@ class Zone(Analyzer):
     def report(self) -> str:
         visits = "visit" if self.visits == 1 else "visits"
         longest = how_long(max(self.longest_visit_s, self.longest_stay))
-        return f"{self.name:<20}{self.visits:>7,} {visits}, longest {longest}"
+        text = f"{self.name:<20}{self.visits:>7,} {visits}, longest {longest}"
+        if self.average_speed is not None:
+            text += f", {self.average_speed} km/h on average"
+        return text
 
     def draw(self, canvas: Canvas) -> None:
         text = f"{self.name}   {self.inside} inside"
-        if self.inside:
+        if self.average_speed is not None and self.alert is None:
+            text += f"   {self.average_speed} km/h on average"
+        elif self.inside:
             text += f"   {how_long(self.longest_stay)}"
         if self.alert not in (None, "dwell"):
             text += f"   {self.alert}"
         canvas.zone(self.polygon, text, alert=self.alert is not None)
         canvas.things([thing.box for thing in self._road.things])
+
+
+def foot(track) -> Point:
+    """About where a vehicle touches the road: the middle of the lower edge of its box."""
+    x1, _, x2, y2 = track.bbox
+    return (x1 + x2) / 2, y2

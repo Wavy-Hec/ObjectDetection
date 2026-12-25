@@ -1,7 +1,8 @@
 """Saves every vehicle and every event, as CSV files or in a SQLite database.
 
 Times are in seconds: from the start of the video for files, since 1970 for
-cameras. Speeds are in pixels per frame.
+cameras. The speeds of the vehicles in every frame are in pixels per frame. A zone with a
+known length adds the real one in km/h to its zone_exit events.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ class CSVExporter:
         self._tracks = csv.writer(self._tracks_file)
         self._events = csv.writer(self._events_file)
         self._tracks.writerow(TRACK_COLUMNS)
-        self._events.writerow([*self.EVENT_COLUMNS, "where", "direction", "dwell_s"])
+        self._events.writerow([*self.EVENT_COLUMNS, "where", "direction", "dwell_s", "speed_kmh"])
 
     @property
     def files(self) -> list[Path]:
@@ -85,7 +86,7 @@ class CSVExporter:
             where = e.data.get("line") or e.data.get("zone")
             self._events.writerow(
                 [f"{e.timestamp:.3f}", e.frame_index, e.kind, e.track_id, e.class_label]
-                + [where, e.data.get("direction"), e.data.get("dwell_s")]
+                + [where, e.data.get("direction"), e.data.get("dwell_s"), e.data.get("speed_kmh")]
             )
         self._events_file.flush()  # write to disk now, in case the program crashes
 
@@ -118,7 +119,7 @@ class SQLiteExporter:
         "kind": "TEXT",
         "track_id": "INTEGER",
         "class_label": "TEXT",
-        "data": "TEXT",  # JSON: line, direction, zone, dwell_s
+        "data": "TEXT",  # JSON: line, direction, zone, dwell_s, speed_kmh
     }
 
     def __init__(self, path: str | Path, source: str = ""):

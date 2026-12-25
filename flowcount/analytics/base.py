@@ -47,12 +47,13 @@ class Event:
         vehicle = f"{self.class_label} {self.track_id}"
         line, zone = self.data.get("line"), self.data.get("zone")
         direction, dwell = self.data.get("direction"), how_long(self.data.get("dwell_s", 0))
-        vehicles = self.data.get("vehicles")
+        vehicles, speed = self.data.get("vehicles"), self.data.get("speed_kmh")
+        at_speed = f" at {speed:.0f} km/h" if speed is not None else ""
         return {
             "line_cross": f"{vehicle} crossed {line} ({direction})",
             "wrong_way": f"{vehicle} went the wrong way over {line}",
             "zone_enter": f"{vehicle} entered {zone}",
-            "zone_exit": f"{vehicle} left {zone} after {dwell}",
+            "zone_exit": f"{vehicle} left {zone} after {dwell}{at_speed}",
             "dwell": f"{vehicle} has been in {zone} for {dwell}",
             "dwell_clear": f"{vehicle} is no longer in {zone}",
             "stalled": f"{vehicle} has stood still in {zone} for {dwell}",

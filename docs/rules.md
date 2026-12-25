@@ -6,8 +6,8 @@ This page lists everything that is built into FlowCount. The settings you can ch
 
 [DESIGN.md](DESIGN.md) explains the ideas behind them.
 
-Distances and speeds are fractions of the vehicle's own box. So near and far vehicles are
-treated the same, and so are small and large videos.
+Except for the [speeds in km/h](#speeds), distances and speeds are fractions of the vehicle's own box.
+So near and far vehicles are treated the same, and so are small and large videos.
 
 ## What it looks for
 
@@ -110,6 +110,28 @@ These are for `--learn-layout`.
 | `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it had stood |
 | `CLOCK_WAS_SET_S` | 3600 | If more seconds than this pass between two frames, the computer's clock was changed. That gap isn't added to any stay, and a step back isn't either |
 
+## Speeds
+
+These are for zones with a `length`. Such a zone needs four corners, in order around it and without a dent.
+
+- It is the length in the direction in which vehicles drive. That is the direction in which all vehicles
+  that have left the zone so far have moved more, taken together.
+- People get no speed.
+- Only frames in which YOLO found the vehicle inside the zone count. If its number changes in the zone,
+  its speed is worked out from the places it had with the first one.
+- Frames in which the box touches the left, right or lower edge of the picture don't count (`CUT_OFF`).
+- A vehicle that has to wait in the zone can get a speed of 0, and that counts for the average, too.
+- The speed stays on the vehicle's label until it is out of view, but not if its number has changed.
+- The average is over all vehicles since the start, and each counts the same. A zone that has one shows it
+  instead of the longest stay, except during an alert.
+- Speeds are rounded to 1 km/h in the picture and to 0.1 km/h in the files.
+
+| Name | Value | What it does |
+|---|---|---|
+| `SEEN_ON` | 0.5 | A vehicle only gets a speed if it was seen on at least this share of the zone's length |
+| `MOST_PLACES` | 300 | If a vehicle was seen in more places than this, every second one is forgotten, so that one that stands there for hours doesn't fill the memory. This can change the speed of a vehicle that waits |
+| `CUT_OFF` | 0.01 | A box this close to the edge counts as touching it, as a share of the picture's width |
+
 ## Alerts
 
 - A vehicle stands still while at least half of its box is where it was (`SAME_PLACE`). Slow
@@ -182,7 +204,8 @@ These are for `--debris`.
   the wait between attempts grows from 0.5 to 10 seconds.
 - `--stop-after` goes by the time in a video. For a camera, it is the time since counting began.
 - If there is `.m3u8` in the address, the camera sends its video in pieces a few seconds long (HLS).
-  FlowCount then shows it at the speed at which it was filmed, 10 to 40 seconds late.
+  FlowCount then shows it at the speed at which it was filmed, 10 to 40 seconds late. The time of a
+  frame is when it should have been shown, even if it came later.
 
 | Name | Value | What it does |
 |---|---|---|
@@ -227,7 +250,9 @@ These are for `--stabilize`.
 ## Pictures
 
 - A label is left out if it is much wider than its vehicle (`LABEL_TOO_WIDE`), unless the vehicle
-  has just been counted or `--show-speed` is on.
+  has just been counted or `--show-speed` is on. If its speed in km/h is known, only the name is left out.
+- A vehicle's label is also left out where it would cover another label. Vehicles that have just been
+  counted get theirs first, and then the nearest ones.
 - The label of a line or a zone goes where the fewest counting lines run through it, usually none.
 - `--trails` leaves out vehicles that have moved less than half the shorter side of their box.
   Each point of a path is the average of 5 positions.
@@ -308,4 +333,4 @@ These are for `--stabilize`.
 | `CAMERA_COLUMN_S` | 60 | The length for a camera |
 | `COLUMNS_KEPT` | 60 | Columns in the chart |
 | `MAX_NAME_LENGTH` | 100 | Characters in the name of a line or zone |
-| `LARGEST_NUMBER` | 1000000 | Coordinates and seconds in a layout have to be smaller than this |
+| `LARGEST_NUMBER` | 1000000 | Coordinates, seconds and meters in a layout have to be smaller than this |

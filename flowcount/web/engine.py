@@ -17,7 +17,7 @@ import cv2
 import numpy as np
 
 from .. import sample
-from ..analytics import AnalyticsManager, Event, HeatmapAccumulator
+from ..analytics import AnalyticsManager, Event, HeatmapAccumulator, Zone
 from ..analytics.base import Analyzer
 from ..config import AppConfig
 from ..layout import Layout
@@ -228,10 +228,14 @@ class DashboardEngine:
             problem = f"The counts are incomplete: {early}"
             logger.warning(problem)
         self._finished_at = time.monotonic()
+        speeds = {a.name: a.average_speed for a in self.analytics.analyzers if isinstance(a, Zone)}
         with self._lock:
             self._finished = True
             self._final_problem = self._final_problem or problem
-            self._stats = {**self._stats, "events": list(self.page.events)}
+            # Vehicles that were still in a zone got their speed only now.
+            zones = self._stats.get("zones", [])
+            zones = [{**zone, "average_kmh": speeds.get(zone["name"])} for zone in zones]
+            self._stats = {**self._stats, "zones": zones, "events": list(self.page.events)}
 
     def _start_over(self) -> None:
         """Count a video again from its first frame."""

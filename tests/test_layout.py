@@ -12,6 +12,7 @@ GOOD = {
     "zones": [{"name": "stop", "points": [[0, 0], [100, 0], [100, 100]], "dwell": 10}],
 }
 ALL_ALERTS = {"dwell": 60, "stalled": 10, "intrusion": 1.5, "debris": 30}
+SQUARE = [[0, 0], [90, 0], [90, 90], [0, 90]]
 
 
 def test_reads_lines_and_zones():
@@ -88,8 +89,15 @@ def test_scaling(size, line):
         ({"zones": [{"points": [[1, 2], [3, 4]]}]}, "zone1 needs at least 3 points, got 2"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": 0}]}, "more than 0"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "dwell": 1e9}]}, "less than 1,000,000"),
-        ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "stalled": True}]}, "zone1: stalled"),
+        ({"zones": [{"points": SQUARE, "stalled": True}]}, "zone1: stalled .* seconds"),
         ({"zones": [{"points": [[0, 0], [9, 0], [9, 9]], "people": 5}]}, "no setting 'people'"),
+        (
+            {"zones": [{"points": SQUARE, "length": 0}]},
+            "zone1: length .* meters.* got 0",
+        ),
+        ({"zones": [{"points": SQUARE, "length": "20 m"}]}, "zone1: length .* got '20 m'"),
+        ({"zones": [{"points": SQUARE[:3], "length": 20}]}, "zone1 needs four corners"),
+        ({"zones": [{"points": [*SQUARE[:2], *SQUARE[:1:-1]], "length": 20}]}, "without a dent"),
         ({"lines": "north"}, "lines should be a list"),
         ({"lines": [{"name": "a", "points": [[0, 0], [9, 9]]}] * 2}, "two lines are called 'a'"),
         (
@@ -148,6 +156,22 @@ def test_unmoved_lines_and_zones_keep_their_counts():
     )
     assert (kept_zone.name, kept_zone.visits, kept_zone.dwell_alert_s) == ("longer", 3, 60)
     assert (new_line.total_in, new_zone.visits) == (0, 0)
+
+
+def test_zone_with_a_length(tmp_path):
+    def zones(length):
+        zone = {"name": "road", "points": SQUARE, "length": length}
+        return Layout.from_dict({"frame": [1280, 720], "zones": [zone]})
+
+    zones(58.5).save(tmp_path / "road.yaml")
+    layout = Layout.load(tmp_path / "road.yaml").scaled_to(3840, 2160)
+    (zone,) = layout.analyzers()
+    assert zone.length == 58.5
+    zone.visits = 3
+    assert layout.analyzers(previous=[zone]) == [zone]
+    # With another length, the speeds so far would be wrong, so the zone starts again.
+    (corrected,) = zones(60).scaled_to(3840, 2160).analyzers(previous=[zone])
+    assert (corrected.length, corrected.visits) == (60, 0)
 
 
 def test_zone_with_every_alert(tmp_path):

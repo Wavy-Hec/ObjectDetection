@@ -164,10 +164,18 @@ def test_sample_has_its_own_lines():
     ],
 )
 def test_alerts_apply_to_every_zone(flags, seconds):
-    zones = "--zone 0,0,9,0,9,9 --zone 50%,0,100%,0,100%,50%"
+    zones = "--zone 0,0,9,0,9,9,0,9 --zone 50%,0,100%,0,100%,50%,50%,50% --length 58.5"
     args = cli.parse_arguments(f"--input road.mp4 {zones} {flags}".split())
     layout = cli.choose_layout(args, SimpleNamespace(width=320, height=240))
     assert [(z.dwell, z.stalled, z.intrusion) for z in layout.zones] == [seconds, seconds]
+    assert [z.length for z in layout.zones] == [58.5, 58.5]
+
+
+def test_a_length_for_each_zone():
+    zones = "--zone 0,0,9,0,9,9,0,9 --length 72 --zone 50%,0,100%,0,100%,50%,50%,50% --length 36"
+    args = cli.parse_arguments(f"--input road.mp4 {zones}".split())
+    layout = cli.choose_layout(args, SimpleNamespace(width=320, height=240))
+    assert [zone.length for zone in layout.zones] == [72, 36]
 
 
 def test_zones_remember_as_long_as_the_tracker():
@@ -326,6 +334,7 @@ def test_full_disk_at_the_strip(road_video, monkeypatch, capsys):
         ("--input road.mp4 --count-line 1,2,3", "should be pairs of x,y"),
         ("--input road.mp4 --count-line 900,0,900,240", "line1 is outside the 320x240 frame"),
         ("--input road.mp4 --zone 1,2,3,4", "zone1 needs at least 3 points, got 2"),
+        ("--input road.mp4 --zone 0,0,9,0,9,9 --length 20", "zone1 needs four corners"),
         ("--input road.mp4 --layout nope.yaml", "no such layout file: nope.yaml"),
         (
             "--input road.mp4 --layout empty.yaml",
@@ -359,6 +368,8 @@ def test_mistakes_get_one_clear_line(road_video, tmp_path, capsys, command, mess
         "--stalled",
         "--intrusion",
         "--debris",
+        "--length 20",
+        "--zone 0,0,9,0,9,9,0,9 --length 20 --length 30",
         "--expect-direction in",
         "--detect-every 0",
         "--stop-after 0",

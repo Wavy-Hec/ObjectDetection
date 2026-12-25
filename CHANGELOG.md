@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.8.0 - 2026-12-25
+
+FlowCount can measure how fast vehicles drive.
+
+### New
+
+- Give a zone with four corners its real length in meters, with `--length`, in the layout file or in the
+  dashboard. Then the vehicles that drive through it get a speed in km/h: in the picture, in the list of
+  events and as `speed_kmh` in the saved files. The zone shows the average.
+- On a street with loop detectors, the speeds were 4% too low on average, and 90% of them were at most 9%
+  off. `scripts/evaluate_speed.py` repeats this [measurement](docs/benchmarks.md#speeds-in-kmh).
+
+### Changed
+
+- The events file of `--export-csv` has a new last column, `speed_kmh`.
+- When the video of a camera on the web (`.m3u8`) catches up after a pause, its frames now get the times at
+  which they should have been shown, and not the times at which they were.
+- Most pictures in the README are now moving pictures of real traffic. The A1 has moved to
+  [more examples](docs/examples.md#count-both-directions-of-a-highway).
+
+### Fixed
+
+- With `--no-display`, a little memory was never freed for each counted vehicle.
+
 ## 0.7.1 - 2026-12-25
 
 FlowCount counts the same as before. This version is about counting in the dark, and about how well it

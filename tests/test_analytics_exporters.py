@@ -16,7 +16,9 @@ SEEN = track(7, [1, 2, 3, 4], velocity=(3.0, 4.0), confidence=0.8)
 PREDICTED = track(8, [5, 6, 7, 8], "bus", time_since_update=1)
 CONTEXT = FrameContext([SEEN, PREDICTED], 5, 0.2)
 CROSSING = Event("line_cross", 7, "car", 5, 0.2, {"line": "north", "direction": "in"})
-EXIT = Event("zone_exit", 7, "car", 5, 0.2, {"zone": "bus stop", "dwell_s": 12.5})
+EXIT = Event(
+    "zone_exit", 7, "car", 5, 0.2, {"zone": "bus stop", "dwell_s": 12.5, "speed_kmh": 48.2}
+)
 
 
 def rows(path):
@@ -64,7 +66,7 @@ def test_csv(tmp_path):
         "north",
         "in",
     )
-    assert (stay["where"], stay["dwell_s"]) == ("bus stop", "12.5")
+    assert (stay["where"], stay["dwell_s"], stay["speed_kmh"]) == ("bus stop", "12.5", "48.2")
 
 
 @pytest.mark.parametrize(

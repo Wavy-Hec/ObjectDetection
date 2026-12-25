@@ -28,7 +28,7 @@ from .analytics import (
 from .analytics.base import how_long
 from .config import AppConfig
 from .files import check_picture_name, check_writable, save_picture
-from .layout import ZONE_ALERTS, Layout
+from .layout import ZONE_ALERTS, ZONE_SETTINGS, Layout
 from .learning import FEWEST_VEHICLES, LayoutLearner, picture_of
 from .logging_config import setup_logging
 from .options import (
@@ -148,6 +148,15 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         f"(applies to every --zone; {DEBRIS_AFTER_S:g} without a number)",
     )
     group.add_argument(
+        "--length",
+        action="append",
+        default=[],
+        type=float,
+        metavar="METERS",
+        help="measure speeds in km/h: the real length of a --zone with four corners, in the "
+        "direction in which vehicles drive. Give one for every --zone, or one for all of them",
+    )
+    group.add_argument(
         "--layout",
         metavar="FILE",
         help="lines and zones from a file (default: those drawn for this video in the dashboard)",
@@ -187,7 +196,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     group = parser.add_argument_group("picture")
     group.add_argument("--no-display", action="store_true", help="don't open a window")
     group.add_argument("--trails", action="store_true", help="draw the path of every vehicle")
-    group.add_argument("--show-speed", action="store_true", help="show speeds, in pixels per frame")
+    group.add_argument(
+        "--show-speed",
+        action="store_true",
+        help="show speeds in pixels per frame (for km/h, see --length)",
+    )
     group.add_argument("--segmentation", action="store_true", help="fill the shape of each vehicle")
 
     add_shared_arguments(parser)
@@ -203,9 +216,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--stop-after needs a number above 0")
     if args.expect_direction and not args.count_line:
         parser.error("--expect-direction needs a --count-line")
-    for alert in ZONE_ALERTS:
-        if getattr(args, alert) and not args.zone:
-            parser.error(f"--{alert} needs a --zone")
+    for setting in ZONE_SETTINGS:
+        if getattr(args, setting) and not args.zone:
+            parser.error(f"--{setting} needs a --zone")
+    if len(args.length) > 1 and len(args.length) != len(args.zone):
+        parser.error("give one --length for all zones, or one for every --zone")
     return args
 
 
@@ -242,8 +257,10 @@ def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
         points = parse_points(text, width, height)
         data["lines"].append({"points": points, "expect": args.expect_direction})
     alerts = {alert: getattr(args, alert) for alert in ZONE_ALERTS}
-    for text in args.zone:
-        data["zones"].append({"points": parse_points(text, width, height), **alerts})
+    lengths = args.length if len(args.length) > 1 else (args.length or [None]) * len(args.zone)
+    for text, length in zip(args.zone, lengths, strict=True):
+        points = parse_points(text, width, height)
+        data["zones"].append({"points": points, "length": length, **alerts})
     return Layout.from_dict(data)
 
 
