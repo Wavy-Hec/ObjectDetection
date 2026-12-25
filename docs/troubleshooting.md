@@ -4,7 +4,7 @@
 
 Save a picture with `--strip` to see what was missed. Then try a larger model, such as
 `--model yolo11s.pt`, or put the line where vehicles look larger and nothing hides them. For
-far-away vehicles, `--imgsz 960` helps, too.
+far-away vehicles, `--imgsz 960` helps, too. On a dark road, add `--config examples/night.yaml`.
 
 If you use `--detect-every`, very fast vehicles can get lost. Leave it out, and film along the
 road rather than from the side.

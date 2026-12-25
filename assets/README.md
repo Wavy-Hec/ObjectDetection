@@ -34,10 +34,11 @@ these two pictures. They show frames 640 and 275, counted with YOLO11s and the l
 
 ## The live cameras in California
 
-`live.jpg`, `red_light.jpg` and `winter.jpg` are single frames from cameras of Caltrans, the California
-Department of Transportation: SR-57 north of Tonner Canyon Road, SR-90 at State College Boulevard and
-I-80 at Floriston, all on December 24, 2026. FlowCount added the boxes, lines and numbers. The first two
-were shrunk to 1200 pixels. They are not under the MIT license; see the
+`live.jpg`, `night.jpg`, `red_light.jpg` and `winter.jpg` are single frames from cameras of Caltrans, the
+California Department of Transportation: two from SR-57 north of Tonner Canyon Road, one from SR-90 at
+State College Boulevard and one from I-80 at Floriston, all on December 24, 2026. FlowCount added the
+boxes, lines and numbers. The first three were shrunk to 1200 pixels. None of the four is under the MIT
+license; see the
 [conditions of use](https://dot.ca.gov/conditions-of-use) of Caltrans. Caltrans has nothing to do with
 FlowCount.
 

@@ -278,6 +278,8 @@ These are for `--stabilize`.
 - A sign stays red for 8 seconds after a wrong-way driver.
 - The chart of a camera shows at least the last 15 minutes.
 - A line or zone has to be in the picture at least partly.
+- The lines and zones for a video are saved in a file with its name, and those for a camera in a file with
+  its address. Of a long name, only the first 150 bytes are used.
 - If YOLO fails on a frame, that frame is skipped. A video then ends with an error message,
   because its counts are incomplete.
 - If the computer's clock is set back, crossings are added to the latest column of the chart until

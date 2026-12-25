@@ -13,6 +13,7 @@ This explains what each part does and why. Every fixed number and rule is listed
 
 `Pipeline` in `pipeline.py` does steps 2 to 5. The command line and the dashboard both use
 it, with the same settings (`options.py`), so they count the same way.
+[One vehicle, from the video to the count](one-vehicle.md) shows these steps with real numbers.
 
 The detector can be anything with a `detect(frame)` method. The sample clip uses that: its
 boxes were saved beforehand, so the dashboard can show it without YOLO.
@@ -51,6 +52,10 @@ Several things could give one vehicle two numbers, and so two counts:
   speed to predict with, so both boxes are made larger for the next match.
 - It is hidden for a moment. Just before that, its box gets narrower. From the moment it is
   out of sight, the tracker expects it to keep its size and speed.
+
+That is why FlowCount has a tracker of its own. ByteTrack, BoT-SORT and the default tracker of
+Ultralytics [miss more vehicles](benchmarks.md#compared-with-other-trackers), above all when YOLO doesn't
+run on every frame.
 
 What the tracker can't do:
 

@@ -37,7 +37,7 @@ def test_optional_parts():
 
 def test_lines_without_a_name():
     points = [[0, 1], [2, 3]]
-    names = [{}, {"name": "line1"}, {"name": None}, {"name": "  "}]
+    names = [{}, {"name": " line1"}, {"name": None}, {"name": "  "}]
     lines = [{**name, "points": points} for name in names]
     layout = Layout.from_dict({"frame": [640, 360], "lines": lines})
     assert [line.name for line in layout.lines] == ["line2", "line1", "line3", "line4"]

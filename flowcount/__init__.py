@@ -25,7 +25,7 @@ from .tracker import Track, Tracker
 from .video_source import VideoSource, VideoSourceError, create_video_source
 from .video_writer import VideoWriter
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 __all__ = [
     "AlertWebhook",

@@ -14,6 +14,7 @@ import yaml
 import flowcount
 from flowcount import cli
 from flowcount.analytics import AlertWebhook
+from flowcount.config import AppConfig, load_config
 from flowcount.layout import Layout
 from flowcount.web import server, stats
 
@@ -88,4 +89,21 @@ def test_links_and_pictures_exist():
             name, _, anchor = link.partition("#")
             target = page.parent / name if name else page
             assert target.exists(), f"{page.name}: {link}"
-            assert not anchor or anchor in headings(target), f"{page.name}: {link}"
+            if target.suffix == ".md":  # test_one_vehicle.py checks the line numbers
+                assert not anchor or anchor in headings(target), f"{page.name}: {link}"
+
+
+@pytest.mark.parametrize("file", sorted(ROOT.glob("examples/*.yaml")), ids=lambda file: file.name)
+def test_example_files_can_be_read(file):
+    text = file.read_text(encoding="utf-8")
+    (Layout.load if "frame:" in text else load_config)(file)
+
+
+def test_night_yaml_names_the_defaults():
+    text = (ROOT / "examples" / "night.yaml").read_text(encoding="utf-8")
+    defaults = re.findall(r"(\w+): [\d.]+ +# instead of ([\d.]+):", text)
+    config = AppConfig()
+    assert {name: float(value) for name, value in defaults} == {
+        "confidence_threshold": config.detector.confidence_threshold,
+        "track_high_thresh": config.tracker.track_high_thresh,
+    }

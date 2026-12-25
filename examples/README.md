@@ -9,4 +9,5 @@
   Reconstruction" (SIBGRAPI 2026).
 - `roundabout.yaml`, `a1.yaml` and `a42.yaml` are the counting lines for clips in the
   [README](../README.md#examples).
-- `herd.yaml` is for counting bison.
+- `night.yaml` and `herd.yaml` are settings, for `--config`: one for dark roads and one for counting
+  bison.
