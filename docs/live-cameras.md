@@ -59,6 +59,10 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
 
 ![Both sides of the highway from above, each with a blue zone. The labels say 118 km/h on average northbound and 114 km/h southbound.](../assets/live_speeds.jpg)
 
+On the morning of December 27, 2026, 4,674 vehicles drove north and 5,599 south between 10:45 and 11:45. On
+average, they drove 116 and 117 km/h. The [traffic report](examples.md#traffic-reports) shows this for every
+15 minutes.
+
 The camera can be turned at any time, and then the zones are no longer on these lanes. So compare your picture
 with this one first.
 

@@ -294,6 +294,10 @@ While it runs, or afterwards, `flowcount-report` makes a table with a row for ev
 flowcount-report runs/sr57.db --title "State Route 57 in Brea, California" --html runs/sr57.html
 ```
 
+![A road sign with the name of the highway above a table. It has a row for every 15 minutes with the vehicles, their speeds and a green bar. The busiest hour is yellow.](assets/report.webp)
+
+This is the morning of December 27, 2026, counted with the default model. In the busiest hour, from 10:45 to 11:45, 10,275 vehicles passed. Northbound, they drove 116 km/h on average, and southbound 117. In 72 seconds that were checked by eye, FlowCount missed 8 of 213 vehicles and counted 2 twice.
+
 "Minutes seen" says how long there was a picture, so that a lost camera doesn't look like less traffic. The times are those of your computer. On Linux and Mac, you get those of California with `TZ=America/Los_Angeles` in front of the command. With `--csv`, you get the numbers for Excel. There are [more examples](docs/examples.md#traffic-reports), also for videos.
 
 ### See where vehicles spend their time

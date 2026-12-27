@@ -45,6 +45,9 @@ These pictures are from cameras of Caltrans, the California Department of Transp
 - `red_light.webp`: SR-90 at State College Boulevard
 - `winter.jpg`: I-80 at Floriston
 
+`report.webp` has no picture of a camera. It is the page that `flowcount-report` made from the first of these
+cameras on the morning of December 27, 2026, with YOLO11n on every frame.
+
 FlowCount added the boxes, lines, zones and numbers. The three moving pictures were counted with YOLO11s on
 every second frame. All but `winter.jpg` were shrunk, and the moving ones were also cropped. None of them is under the MIT license; see the
 [conditions of use](https://dot.ca.gov/conditions-of-use) of Caltrans. Caltrans has nothing to do with

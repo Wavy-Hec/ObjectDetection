@@ -62,15 +62,33 @@ GROUP BY run_id, line;
 
 ## Traffic reports
 
-The [README](../README.md#get-a-traffic-report) shows how to make a page with `flowcount-report`. You also get
-the same numbers in the terminal, even while the count is still running:
+The [README](../README.md#get-a-traffic-report) shows the page that `flowcount-report` makes. You also get the
+same numbers in the terminal, even while the count is still running:
 
 ```bash
 flowcount-report runs/sr57.db
 ```
 
+```text
+https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8
+Sunday, December 27, 2026
+
+       northbound  northbound  southbound                             northbound  southbound  minutes
+               in         out          in     car  truck/bus   total        km/h        km/h     seen
+10:30         656           0         832   1,452         36   1,488         115         117      8.7
+10:45       1,108           1       1,399   2,467         41   2,508         117         118     15.0
+11:00       1,122           1       1,341   2,419         45   2,464         115         119     15.0
+11:15       1,221           0       1,353   2,524         50   2,574         115         117     15.0
+11:30       1,223           0       1,506   2,691         38   2,729         115         115     15.0
+total       5,330           2       6,431  11,553        210  11,763         116         117     68.7
+
+Busiest hour: 10:45 to 11:45 with 10,275 crossings, peak hour factor 0.94
+```
+
 - `km/h` is the average of the vehicles that left the zone in these 15 minutes and got a speed. Each counts
   once. Traffic engineers call this the time mean speed.
+- The two vehicles in `northbound out` didn't really drive against the traffic. The tracker had jumped from one
+  car to another.
 - `minutes seen` is how long there was a picture. If it is less than 15, vehicles are missing.
 - The peak hour factor compares the busiest hour with four times its busiest 15 minutes. 1 means that all four
   quarters of this hour had the same traffic. [Usually](https://www.oregon.gov/odot/Planning/Documents/APMv2_Ch5.pdf) it is
