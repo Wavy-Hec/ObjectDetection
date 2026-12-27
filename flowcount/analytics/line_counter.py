@@ -7,9 +7,8 @@ and again. It can be counted once more after it has moved away.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
-
-import numpy as np
 
 from ..boxes import is_elsewhere
 from ..visualization import Canvas
@@ -39,7 +38,6 @@ class LineCrossingCounter(Analyzer):
             p1, p2: Endpoints of the counting line, in pixels. Standing at p1
                 and looking at p2, "in" is the right-hand side. Swap the two
                 points to swap "in" and "out".
-            name: Label for this line (used in events and overlay).
             expected_direction: "in" or "out". A crossing in the opposite
                 direction also returns a ``wrong_way`` event, and the line
                 is drawn in red for a moment.
@@ -74,8 +72,7 @@ class LineCrossingCounter(Analyzer):
 
     def signed_distance(self, point: Point) -> float:
         """Pixels from the line, as if it had no ends. Positive on the "in" side."""
-        length = float(np.hypot(self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]))
-        return orient(self.p1, self.p2, point) / length
+        return orient(self.p1, self.p2, point) / math.dist(self.p1, self.p2)
 
     def update(self, ctx: FrameContext) -> list[Event]:
         events: list[Event] = []
@@ -144,7 +141,7 @@ class LineCrossingCounter(Analyzer):
         """
         x1, y1, x2, y2 = track.bbox
         across, down = abs(self.p2[0] - self.p1[0]), abs(self.p2[1] - self.p1[1])
-        return ((x2 - x1) * down + (y2 - y1) * across) / 2 / float(np.hypot(across, down))
+        return ((x2 - x1) * down + (y2 - y1) * across) / 2 / math.dist(self.p1, self.p2)
 
     def _where_it_came_from(self, track, ctx: FrameContext) -> Point:
         """Where a vehicle was when it was first detected.

@@ -257,7 +257,9 @@ def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
         points = parse_points(text, width, height)
         data["lines"].append({"points": points, "expect": args.expect_direction})
     alerts = {alert: getattr(args, alert) for alert in ZONE_ALERTS}
-    lengths = args.length if len(args.length) > 1 else (args.length or [None]) * len(args.zone)
+    lengths = args.length or [None]
+    if len(lengths) == 1:
+        lengths = lengths * len(args.zone)
     for text, length in zip(args.zone, lengths, strict=True):
         points = parse_points(text, width, height)
         data["zones"].append({"points": points, "length": length, **alerts})
@@ -266,8 +268,9 @@ def choose_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
 
 def check_options(args: argparse.Namespace, layout: Layout, output: str | None) -> None:
     """Raise ValueError if the options can't work with this video and layout."""
-    learned = picture_of(args.learn_layout) if args.learn_layout else None
-    outputs = (output, args.export_csv, args.export_db, args.heatmap, args.strip, learned)
+    outputs = [output, args.export_csv, args.export_db, args.heatmap, args.strip]
+    if args.learn_layout:
+        outputs.append(picture_of(args.learn_layout))
     check_outputs(args.input, outputs)
     if output and not output.lower().endswith((".mp4", ".avi", ".mkv", ".mov")):
         raise ValueError(f"cannot write video to {output} (use a name ending in .mp4)")
@@ -279,8 +282,8 @@ def check_options(args: argparse.Namespace, layout: Layout, output: str | None) 
             raise ValueError(
                 f"cannot write a layout to {args.learn_layout} (use a name ending in .yaml)"
             )
-        for file in (Path(args.learn_layout), learned):
-            if file and file.exists():
+        for file in (Path(args.learn_layout), picture_of(args.learn_layout)):
+            if file.exists():
                 raise ValueError(f"{file} exists already. Choose another name for --learn-layout")
     if not (layout.lines or layout.zones or args.learn_layout):
         raise ValueError("nothing to count: the layout has no lines and no zones")
@@ -288,7 +291,8 @@ def check_options(args: argparse.Namespace, layout: Layout, output: str | None) 
         raise ValueError("--strip needs a counting line")
 
     alerts = [line.expect for line in layout.lines]
-    alerts += [getattr(zone, alert) for zone in layout.zones for alert in ZONE_ALERTS]
+    for zone in layout.zones:
+        alerts += [getattr(zone, alert) for alert in ZONE_ALERTS]
     for option in ("record_alerts", "alert_webhook"):
         if getattr(args, option) and not any(alerts):
             raise ValueError(
@@ -321,7 +325,8 @@ def build_analytics(
     if args.learn_layout:
         analyzers.append(LayoutLearner())
     recorder = None
-    if folder := args.record_alerts or args.record_events:
+    folder = args.record_alerts or args.record_events
+    if folder:
         recorder = EventClipRecorder(
             folder,
             fps=source.fps,
@@ -362,8 +367,10 @@ class Window:
                 key = self._pressed_key(100)
         if key == ord("s"):
             name = f"flowcount_{datetime.now():%Y%m%d_%H%M%S_%f}.jpg"
-            saved = cv2.imwrite(name, frame)
-            logger.info("Saved %s" if saved else "Could not save %s", name)
+            if cv2.imwrite(name, frame):
+                logger.info("Saved %s", name)
+            else:
+                logger.info("Could not save %s", name)
         return key not in self.QUIT_KEYS
 
     def wait(self, seconds: float) -> bool:
@@ -474,8 +481,10 @@ def watch(
         now = time.monotonic()
         if now - last_message > PROGRESS_EVERY_S:
             last_message = now
-            total = f" of {source.total_frames:,}" if source.total_frames else ""
-            logger.info("%s%s frames, %.0f fps", f"{result.frame_index:,}", total, result.fps)
+            frames = f"{result.frame_index:,}"
+            if source.total_frames:
+                frames += f" of {source.total_frames:,}"
+            logger.info("%s frames, %.0f fps", frames, result.fps)
         if fps_limit:
             time.sleep(max(0.0, 1 / fps_limit - (now - frame_started)))
 
@@ -499,7 +508,9 @@ def print_summary(
 ) -> None:
     """Print the totals, and the files that were saved along the way."""
     report = analytics.report()
-    print_safely(f"\n{report}\n" if report else "")
+    if report:
+        print_safely(f"\n{report}")
+    print_safely("")
     if frames:
         print_safely(f"{frames:,} frames in {how_long(seconds)}, {frames / seconds:.1f} a second")
 
@@ -508,8 +519,9 @@ def print_summary(
     for exporter in analytics.exporters:
         for path in exporter.files:
             print_safely(f"Saved {path}")
-    for path in analytics.recorder.clips if analytics.recorder else []:
-        print_safely(f"Saved {path}")
+    if analytics.recorder:
+        for path in analytics.recorder.clips:
+            print_safely(f"Saved {path}")
 
 
 def save_pictures(args: argparse.Namespace, analyzers: list[Analyzer]) -> None:
@@ -531,8 +543,10 @@ def save_pictures(args: argparse.Namespace, analyzers: list[Analyzer]) -> None:
     strips = [a for a in analyzers if isinstance(a, LineStrip) and a.columns]
     if strips:
         save_picture(args.strip, np.concatenate([strip.render() for strip in strips]))
-        full = f" (it shows the first {how_long(strips[0].seconds)})" if strips[0].is_full else ""
-        print_safely(f"Saved {args.strip}{full}")
+        text = f"Saved {args.strip}"
+        if strips[0].is_full:
+            text += f" (it shows the first {how_long(strips[0].seconds)})"
+        print_safely(text)
 
 
 def run_until_stopped(args: argparse.Namespace) -> None:

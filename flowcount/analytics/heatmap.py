@@ -38,7 +38,7 @@ class HeatmapAccumulator(Analyzer):
         distance = np.arange(-reach, reach + 1) / (reach / 2)
         profile = np.exp(-(distance**2) / 2)  # a bell curve with 1.0 in the middle
         self._spot = np.outer(profile, profile).astype(np.float32)
-        self.accumulator: np.ndarray | None = None
+        self.accumulator: np.ndarray = np.zeros((0, 0), dtype=np.float32)
         self._background: np.ndarray | None = None
 
     def update(self, ctx: FrameContext) -> list[Event]:
@@ -46,8 +46,8 @@ class HeatmapAccumulator(Analyzer):
             return []
         self._background = ctx.frame
         height, width = ctx.frame.shape[:2]
-        shape = (max(1, round(height * self.GRID_WIDTH / width)), self.GRID_WIDTH)
-        if self.accumulator is None or self.accumulator.shape != shape:
+        shape = (round(height * self.GRID_WIDTH / width), self.GRID_WIDTH)
+        if self.accumulator.shape != shape:
             self.accumulator = np.zeros(shape, dtype=np.float32)
         for track in ctx.tracks:
             x, y = track.get_center()
@@ -56,7 +56,6 @@ class HeatmapAccumulator(Analyzer):
 
     def _add_spot(self, x: int, y: int) -> None:
         """Add one spot centered on grid cell (x, y), cut off at the grid's edges."""
-        assert self.accumulator is not None
         reach = self._spot.shape[0] // 2
         rows, cols = self.accumulator.shape
         top, left = max(0, y - reach), max(0, x - reach)
@@ -70,7 +69,7 @@ class HeatmapAccumulator(Analyzer):
         """A darkened gray copy of ``frame`` with the heatmap on top."""
         gray = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
         canvas = cv2.convertScaleAbs(gray, alpha=self.BACKGROUND_BRIGHTNESS)
-        if self.accumulator is None or self.accumulator.max() <= 0:
+        if not self.accumulator.any():
             return canvas
         # Without the square root, one parked car makes every moving lane look empty.
         heat = np.sqrt(self.accumulator / self.accumulator.max())
@@ -82,7 +81,7 @@ class HeatmapAccumulator(Analyzer):
 
     def render(self) -> np.ndarray | None:
         """The heatmap over the latest frame, or None before any vehicle was seen."""
-        if self._background is None or self.accumulator is None or self.accumulator.max() <= 0:
+        if self._background is None or not self.accumulator.any():
             return None
         return self.overlay(self._background)
 

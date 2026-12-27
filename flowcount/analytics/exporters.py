@@ -56,8 +56,6 @@ class CSVExporter:
     ``runs/traffic.csv`` gets the vehicles, ``runs/traffic_events.csv`` the events.
     """
 
-    EVENT_COLUMNS = ("timestamp", "frame_index", "kind", "track_id", "class_label")
-
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.events_path = self.path.with_name(f"{self.path.name.removesuffix('.csv')}_events.csv")
@@ -68,7 +66,10 @@ class CSVExporter:
         self._tracks = csv.writer(self._tracks_file)
         self._events = csv.writer(self._events_file)
         self._tracks.writerow(TRACK_COLUMNS)
-        self._events.writerow([*self.EVENT_COLUMNS, "where", "direction", "dwell_s", "speed_kmh"])
+        self._events.writerow(
+            ["timestamp", "frame_index", "kind", "track_id", "class_label"]
+            + ["where", "direction", "dwell_s", "speed_kmh"]
+        )
 
     @property
     def files(self) -> list[Path]:
@@ -125,7 +126,7 @@ class SQLiteExporter:
         "kind": "TEXT",
         "track_id": "INTEGER",
         "class_label": "TEXT",
-        "data": "TEXT",  # JSON: line, direction, zone, dwell_s, speed_kmh
+        "data": "TEXT",  # JSON: line, direction, zone, dwell_s, speed_kmh, vehicles, box
     }
 
     def __init__(self, path: str | Path, source: str = ""):
@@ -210,7 +211,8 @@ class SQLiteExporter:
         columns = {"tracks": TRACK_COLUMNS, "events": self.EVENT_COLUMNS}
         with self.conn:
             for table, rows in self._waiting:
-                names, marks = ", ".join(columns[table]), ", ".join("?" * len(columns[table]))
+                names = ", ".join(columns[table])
+                marks = ", ".join(["?"] * len(columns[table]))
                 self.conn.executemany(
                     f"INSERT INTO {table} (run_id, {names}) VALUES ({self.run_id}, {marks})", rows
                 )

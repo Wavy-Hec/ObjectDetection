@@ -13,14 +13,14 @@ function build(namespace, tag, attributes, children) {
   const element = document.createElementNS(namespace, tag);
   for (const [name, value] of Object.entries(attributes)) {
     if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
-    else if (value !== null && value !== undefined) element.setAttribute(name, value);
+    else if (value !== null) element.setAttribute(name, value);
   }
   element.append(...children);
   return element;
 }
-const html = (tag, attributes = {}, ...children) =>
+const html = (tag, attributes, ...children) =>
   build("http://www.w3.org/1999/xhtml", tag, attributes, children);
-const svg = (tag, attributes = {}, ...children) =>
+const svg = (tag, attributes, ...children) =>
   build("http://www.w3.org/2000/svg", tag, attributes, children);
 
 const minutes = (seconds) =>
@@ -65,12 +65,14 @@ function show(stats) {
 
 function statusLine(stats) {
   if (stats.status !== "ok") return { warming: "Starting", finished: "Finished", "no signal": "No signal", error: "Problem" }[stats.status];
+  let text;
+  if (isCamera) text = `Counting since ${hourMinute(stats.since)}`;
+  else if (stats.duration) text = `${minutes(stats.time)} of ${minutes(stats.duration)}`;
+  else text = minutes(stats.time);
   const speed = stats.fps < 10 ? stats.fps : Math.round(stats.fps);
-  return (
-    (isCamera ? `Counting since ${hourMinute(stats.since)}` : minutes(stats.time) + (stats.duration ? ` of ${minutes(stats.duration)}` : "")) +
-    `, ${speed} frames a second` +
-    (stats.detect_every > 1 ? `, YOLO on 1 frame in ${stats.detect_every}` : "")
-  );
+  text += `, ${speed} frames a second`;
+  if (stats.detect_every > 1) text += `, YOLO on 1 frame in ${stats.detect_every}`;
+  return text;
 }
 
 // True if a value differs from the last call. Parts of the page are only redrawn then,
@@ -95,34 +97,28 @@ const REASONS = {
 // Like road signs in the US: green for lines, blue for zones, and red for a wrong-way
 // driver or an alert in a zone.
 function showSigns(lines, zones) {
-  const wrongWay = lines.map((line) => line.name === lastAlert.line && Date.now() < lastAlert.until);
-  if (!changed("signs", [lines, zones, wrongWay, layout?.lines])) return;
+  const wrongWayLine = Date.now() < lastAlert.until ? lastAlert.line : null;
+  if (!changed("signs", [lines, zones, wrongWayLine, layout?.lines])) return;
   const sign = (kind, name, ...content) =>
     html("section", { class: `sign ${kind}` }, html("div", {}, html("h2", {}, name), ...content));
   const number = (value, label, icon = "") =>
     html("div", {}, icon, html("dd", {}, value.toLocaleString()), html("dt", {}, label));
 
-  $("signs").replaceChildren(
-    ...lines.map((line, i) => {
-      const angle = inwardAngle(layout?.lines.find((l) => l.name === line.name)?.points);
-      return sign(
-        wrongWay[i] ? "alert" : "line", line.name,
-        html("dl", {}, number(line.in, "in", arrow(angle)), number(line.out, "out", arrow(angle + 180))),
-      );
-    }),
-    ...zones.map((zone) =>
-      sign(
-        zone.alert ? "alert" : "zone", zone.name,
-        html(
-          "dl", {}, number(zone.inside, "inside"),
-          zone.average_kmh === null || zone.alert
-            ? number(minutes(Math.round(zone.longest_s)), "longest stay")
-            : number(zone.average_kmh, "average km/h"),
-        ),
-        zone.alert ? html("p", {}, REASONS[zone.alert]) : "",
-      ),
-    ),
-  );
+  const signs = [];
+  for (const line of lines) {
+    const angle = inwardAngle(layout?.lines.find((l) => l.name === line.name)?.points);
+    const counts = html("dl", {}, number(line.in, "in", arrow(angle)), number(line.out, "out", arrow(angle + 180)));
+    signs.push(sign(line.name === wrongWayLine ? "alert" : "line", line.name, counts));
+  }
+  for (const zone of zones) {
+    const speedOrStay = zone.average_kmh === null || zone.alert
+      ? number(minutes(Math.round(zone.longest_s)), "longest stay")
+      : number(zone.average_kmh, "average km/h");
+    const numbers = html("dl", {}, number(zone.inside, "inside"), speedOrStay);
+    if (zone.alert) signs.push(sign("alert", zone.name, numbers, html("p", {}, REASONS[zone.alert])));
+    else signs.push(sign("zone", zone.name, numbers));
+  }
+  $("signs").replaceChildren(...signs);
 }
 
 // A road-sign arrow that points up, 24 x 24.
@@ -151,8 +147,9 @@ const lastAlert = { line: null, time: null, until: 0 };
 function showEvents(events) {
   const newest = events.findLast((event) => event.alert);
   if (newest && newest.time !== lastAlert.time) {
-    const pageJustOpened = lastAlert.time === null && drawn.events === undefined;
-    Object.assign(lastAlert, { time: newest.time, line: newest.kind === "wrong_way" ? newest.where : null });
+    const pageJustOpened = drawn.events === undefined;
+    lastAlert.time = newest.time;
+    lastAlert.line = newest.kind === "wrong_way" ? newest.where : null;
     if (!pageJustOpened) lastAlert.until = Date.now() + ALERT_SHOWN_MS;
     $("alert").textContent = newest.text;
   }
@@ -183,9 +180,11 @@ function showClasses(byClass, lines) {
   $("by-class-empty").textContent = lines ? "Nothing has crossed a line yet." : "There is no counting line.";
 }
 
-const perColumn = (seconds) =>
-  ({ 60: "per minute", 3600: "per hour" })[seconds] ??
-  (seconds < 60 ? `every ${seconds} seconds` : `every ${seconds / 60} minutes`);
+function perColumn(seconds) {
+  if (seconds === 60) return "per minute";
+  if (seconds === 3600) return "per hour";
+  return seconds < 60 ? `every ${seconds} seconds` : `every ${seconds / 60} minutes`;
+}
 
 // The chart of crossings over time: in above the axis, out below it, on one scale.
 function showHistory(history, step, duration) {
@@ -197,23 +196,24 @@ function showHistory(history, step, duration) {
     ...history.toReversed().map(([time, ins, outs]) => row(label(time), ins, outs)),
   );
 
-  const [left, top, bottom, height] = [40, 8, 24, 170];
-  const roundUp = (n) => [5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500].find((most) => most >= n) ?? Math.ceil(n / 500) * 500;
-  const most = (way) => Math.max(...history.map((h) => h[way]));
-  const mostOut = most(2) && roundUp(most(2)); // no room for "out" on a one-way road
-  const mostIn = most(1) || !mostOut ? roundUp(most(1)) : 0;
+  const left = 40, top = 8, bottom = 24, height = 170;
+  const roundUp = (n) => [0, 5, 10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 400, 500].find((end) => end >= n) ?? Math.ceil(n / 500) * 500;
+  const most = (index) => Math.max(...history.map((column) => column[index]));
+  const mostOut = roundUp(most(2)); // 0 on a one-way road, so there is no room for "out"
+  let mostIn = roundUp(most(1));
+  if (!mostIn && !mostOut) mostIn = 5; // nothing was counted yet
   const unit = (height - top - bottom) / (mostIn + mostOut);
   const zero = top + mostIn * unit;
 
   // The chart shows the whole length of a video, or at least the last 15 minutes of a camera.
   const newest = history.at(-1)[0];
   if (newest >= duration) duration = newest + step; // some videos don't say how long they are
-  const slots = isCamera
+  const columns = isCamera
     ? Math.min(60, Math.max(15, (newest - history[0][0]) / step + 1))
     : Math.ceil(duration / step);
-  const first = isCamera ? newest - (slots - 1) * step : 0;
-  const slot = (width - left) / slots;
-  const x = (time) => left + ((time - first) / step) * slot;
+  const first = isCamera ? newest - (columns - 1) * step : 0;
+  const columnWidth = (width - left) / columns;
+  const x = (time) => left + ((time - first) / step) * columnWidth;
 
   const chart = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": $("history-title").textContent });
   for (const [value, way, y] of [[mostIn, "in", top], [mostOut, "out", zero + mostOut * unit]]) {
@@ -228,19 +228,19 @@ function showHistory(history, step, duration) {
   for (const [time, ins, outs] of history) {
     if (time < first) continue; // older than the chart shows, after a long outage
     chart.append(
-      svg("rect", { class: "in", x: x(time) + 1, y: zero - ins * unit, width: slot - 2, height: ins * unit }),
-      svg("rect", { class: "out", x: x(time) + 1, y: zero, width: slot - 2, height: outs * unit }),
+      svg("rect", { class: "in", x: x(time) + 1, y: zero - ins * unit, width: columnWidth - 2, height: ins * unit }),
+      svg("rect", { class: "out", x: x(time) + 1, y: zero, width: columnWidth - 2, height: outs * unit }),
       svg("rect", {
-        class: "hover", x: x(time), y: top, width: slot, height: height - top - bottom,
-        onpointerenter: () => tooltip(x(time) + slot / 2, label(time), ins, outs),
+        class: "hover", x: x(time), y: top, width: columnWidth, height: height - top - bottom,
+        onpointerenter: () => tooltip(x(time) + columnWidth / 2, label(time), ins, outs),
         onpointerleave: () => $("tooltip")?.remove(),
       }),
     );
   }
   chart.append(svg("line", { class: "zero", x1: left, x2: width, y1: zero, y2: zero }));
-  const apart = Math.ceil(80 / slot); // a time under every column, or as many as there is room for
-  for (let i = 0; left + i * slot < width - 30; i += apart) {
-    chart.append(svg("text", { x: left + i * slot, y: height - 5 }, label(first + i * step)));
+  const apart = Math.ceil(80 / columnWidth); // a time under every column, or as many as there is room for
+  for (let i = 0; left + i * columnWidth < width - 30; i += apart) {
+    chart.append(svg("text", { x: left + i * columnWidth, y: height - 5 }, label(first + i * step)));
   }
   $("chart").replaceChildren(chart);
 }
@@ -256,15 +256,17 @@ function tooltip(x, time, ins, outs) {
 }
 
 let view = "live";
-// The time makes every address new, so the browser doesn't show a cached picture.
-const uncached = (path) => `${path}${path.includes("?") ? "&" : "?"}t=${Date.now()}`;
 
 function showPicture() {
   $("picture").alt = view === "heatmap" && !editing()
     ? "Heatmap: where vehicles spend their time"
     : "Live video with every tracked vehicle marked";
   $("heatmap-hint").hidden = view !== "heatmap" || editing();
-  $("picture").src = uncached(editing() ? "/frame.jpg?clean=true" : view === "live" ? "/video" : "/heatmap.jpg");
+  let address = "/video?";
+  if (view === "heatmap") address = "/heatmap.jpg?";
+  if (editing()) address = "/frame.jpg?clean=true&";
+  // The time makes every address new, so the browser doesn't show a cached picture.
+  $("picture").src = address + Date.now();
   $("show-live").setAttribute("aria-pressed", String(view === "live"));
   $("show-heatmap").setAttribute("aria-pressed", String(view === "heatmap"));
 }
@@ -302,7 +304,8 @@ function connect() {
 
 async function loadLayout() {
   const before = JSON.stringify([layout?.lines, layout?.zones]);
-  layout = await (await fetch("/api/layout")).json();
+  const answer = await fetch("/api/layout");
+  layout = await answer.json();
   if (editing() && !saving && JSON.stringify([layout.lines, layout.zones]) !== before) {
     showProblem("The lines were changed in another window. If you save now, those changes are lost.");
   }
@@ -363,7 +366,7 @@ function drawShape(kind, item) {
   const [width, height] = draft.frame;
   const px = width / (editor.clientWidth || width); // one screen pixel, in picture units
   const shape = svg("polygon", { class: `shape ${kind}` });
-  const inArrow = svg("path", { class: "arrow", d: kind === "line" ? ARROW : "" });
+  const inArrow = svg("path", { class: "arrow", d: ARROW });
   const label = svg("text", { class: "tag", "font-size": 16 * px, "stroke-width": 4 * px, "text-anchor": "middle" });
   const inside = (value, most) => Math.round(Math.min(Math.max(value, 0), most));
   const handles = item.points.map((_, i) =>
@@ -380,7 +383,8 @@ function drawShape(kind, item) {
       handle.setAttribute("aria-label", `${item.name}, point ${i + 1}`);
     });
     label.textContent = item.name;
-    const middle = [0, 1].map((axis) => item.points.reduce((sum, point) => sum + point[axis], 0) / item.points.length);
+    const sum = (axis) => item.points.reduce((total, point) => total + point[axis], 0);
+    const middle = [sum(0) / item.points.length, sum(1) / item.points.length];
     if (kind === "zone") {
       label.setAttribute("x", middle[0]);
       label.setAttribute("y", middle[1] + 5 * px);
@@ -396,7 +400,8 @@ function drawShape(kind, item) {
   }
 
   editor.prepend(shape); // below everything else, or a zone would cover the handles of a line inside it
-  editor.append(inArrow, label, ...handles);
+  if (kind === "line") editor.append(inArrow);
+  editor.append(label, ...handles);
   redraw();
   return redraw;
 }
@@ -413,12 +418,12 @@ function pointHandle(radius, place, moveTo) {
       moveTo(at.x, at.y);
     },
     onkeydown: (event) => {
-      const [dx, dy] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key] ?? [];
-      if (dx === undefined) return;
+      const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+      if (!direction) return;
       event.preventDefault();
       const step = event.shiftKey ? 1 : draft.frame[0] / 100;
       const [x, y] = place();
-      moveTo(x + dx * step, y + dy * step);
+      moveTo(x + direction[0] * step, y + direction[1] * step);
     },
   });
   return handle;
@@ -446,11 +451,15 @@ function settingsRow(kind, item, group, redraw) {
   const remove = button("Remove", () => group.splice(group.indexOf(item), 1), "quiet");
 
   if (kind === "line") {
-    const choices = [["", "Both ways"], ["in", "In only"], ["out", "Out only"]].map(([value, text]) =>
-      html("option", { value, selected: value === (item.expect ?? "") ? "" : null }, text));
-    const expect = html("select", { onchange: () => { item.expect = expect.value || null; } }, ...choices);
+    const expect = html(
+      "select", { onchange: () => { item.expect = expect.value || null; } },
+      html("option", { value: "" }, "Both ways"),
+      html("option", { value: "in" }, "In only"),
+      html("option", { value: "out" }, "Out only"),
+    );
+    expect.value = item.expect ?? "";
     return html(
-      "li", { class: kind },
+      "li", {},
       field("Line name", name), field("Expected direction", expect),
       button("Swap in and out", () => item.points.reverse()), remove,
     );
@@ -463,7 +472,7 @@ function settingsRow(kind, item, group, redraw) {
     return input;
   };
   return html(
-    "li", { class: kind },
+    "li", {},
     field("Zone name", name), field("Meters along the road", number("length", "for speeds")),
     button("Add corner", () => addCorner(item.points)), remove,
     html(
@@ -480,8 +489,12 @@ function settingsRow(kind, item, group, redraw) {
 function addCorner(points) {
   const next = (i) => points[(i + 1) % points.length];
   const length = (i) => Math.hypot(next(i)[0] - points[i][0], next(i)[1] - points[i][1]);
-  const longest = points.map((_, i) => i).reduce((best, i) => (length(i) > length(best) ? i : best));
-  const [[x1, y1], [x2, y2]] = [points[longest], next(longest)];
+  let longest = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    if (length(i) > length(longest)) longest = i;
+  }
+  const [x1, y1] = points[longest];
+  const [x2, y2] = next(longest);
   points.splice(longest + 1, 0, [Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2)]);
 }
 
@@ -513,7 +526,10 @@ $("layout").onsubmit = async (event) => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(draft),
     });
-    if (!answer.ok) return showProblem(`Not saved: ${(await answer.json()).detail}`);
+    if (!answer.ok) {
+      const problem = await answer.json();
+      return showProblem(`Not saved: ${problem.detail}`);
+    }
   } catch {
     return showProblem("Not saved: the server can't be reached.");
   } finally {

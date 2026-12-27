@@ -39,8 +39,10 @@ def test_position_in_a_larger_video(heatmap):
 
 def test_parked_and_passing_vehicle(heatmap):
     parked, passing = [40, 40, 60, 60], [240, 40, 260, 60]
-    for i in range(100):
-        show(heatmap, *([parked, passing] if i < 4 else [parked]))
+    for _ in range(4):
+        show(heatmap, parked, passing)
+    for _ in range(96):
+        show(heatmap, parked)
     assert heatmap.accumulator[50, 50] == pytest.approx(25 * heatmap.accumulator[50, 250])
     assert heatmap.render()[50, 250].max() > 15  # the passing one can still be seen
 

@@ -153,7 +153,7 @@ class _Followed:
     @property
     def label(self) -> str:
         """The class name with the highest total confidence so far."""
-        return max(self.votes, key=self.votes.__getitem__)
+        return max(self.votes, key=lambda label: self.votes[label])
 
     def as_track(self) -> Track:
         return Track(
@@ -207,21 +207,20 @@ class Tracker:
         self.lookalikes = frozenset(lookalikes)
         self.followed: list[_Followed] = []
         self._next_id = 1
-        self._skipped = 0  # frames since the last update()
+        self._frames_since_yolo = 0
 
     def update(self, detections: list[Detection]) -> list[Track]:
         """Move on one frame, with YOLO's boxes for it. Returns the tracks to show."""
         self._predict()
-        frames = self._skipped + 1  # since YOLO last ran
-        self._skipped = 0
-
-        detections = self._drop_double_boxes(join_riders(detections, self._is_parked))
+        detections = join_riders(detections, self._is_parked)
+        detections = self._drop_double_boxes(detections)
         high = [d for d in detections if d.confidence >= self.track_high_thresh]
         low = [
             d for d in detections if self.track_low_thresh <= d.confidence < self.track_high_thresh
         ]
-        new, waiting = self._match(high, self.followed, frames)
-        _, missed = self._match(low, waiting, frames)
+        new, waiting = self._match(high, self.followed)
+        _, missed = self._match(low, waiting)
+        self._frames_since_yolo = 0
 
         for det in new:
             bike = next((track for track in missed if track.is_same_bike(det)), None)
@@ -240,10 +239,10 @@ class Tracker:
     def predict_only(self) -> list[Track]:
         """Move on one frame without running YOLO on it. Returns the tracks to show."""
         self._predict()
-        self._skipped += 1
         return self._in_view()
 
     def _predict(self) -> None:
+        self._frames_since_yolo += 1
         for track in self.followed:
             track.predict()
 
@@ -300,51 +299,43 @@ class Tracker:
         higher while there is a rider.
         """
         x1, y1, x2, y2 = bike.bbox
+        center = ((x1 + x2) / 2, (y1 + y2) / 2)
         near = PARKED_WITHIN * min(x2 - x1, y2 - y1)
-
-        def is_here(center: tuple[float, float]) -> bool:
-            return math.dist(center, ((x1 + x2) / 2, (y1 + y2) / 2)) < near
-
         return any(
             track.label in BIKES
             and len(track.history) >= PARKED_AFTER
-            and is_here(track.history[-PARKED_AFTER])
-            and is_here(track.history[-1])
+            and math.dist(track.history[-PARKED_AFTER], center) < near
+            and math.dist(track.history[-1], center) < near
             for track in self.followed
         )
 
     def _match(
-        self, detections: list[Detection], tracks: list[_Followed], frames: int
+        self, detections: list[Detection], tracks: list[_Followed]
     ) -> tuple[list[Detection], list[_Followed]]:
         """Give the tracks their new boxes, so that the total IOU is as high as possible.
 
-        ``frames`` is how many have passed since YOLO last ran. Returns the detections and
-        the tracks that are left over.
+        Returns the detections and the tracks that are left over.
         """
+        unmatched_detections, unmatched_tracks = list(detections), list(tracks)
         if not detections or not tracks:
-            return list(detections), list(tracks)
+            return unmatched_detections, unmatched_tracks
 
         boxes = np.array([d.bbox for d in detections], dtype=float)
         predicted = np.array([t.motion.bbox for t in tracks])
         scores = iou_matrix(boxes, predicted)
 
         newborn = np.array([t.hits == 1 for t in tracks])
-        if newborn.any():
-            by = NEWBORN_GROW * frames
-            scores[:, newborn] = iou_matrix(grow(boxes, by), grow(predicted[newborn], by))
+        by = NEWBORN_GROW * self._frames_since_yolo
+        scores[:, newborn] = iou_matrix(grow(boxes, by), grow(predicted[newborn], by))
         if self.class_aware:
             found = np.array([self._kind(d.class_label) for d in detections])
             known = np.array([self._kind(t.label) for t in tracks])
             scores[found[:, None] != known[None, :]] = 0.0
 
         rows, columns = linear_sum_assignment(scores, maximize=True)
-        used_detections, used_tracks = set(), set()
         for d, t in zip(rows, columns, strict=True):
             if scores[d, t] >= self.iou_threshold:
                 tracks[t].update(detections[d])
-                used_detections.add(d)
-                used_tracks.add(t)
-        return (
-            [det for d, det in enumerate(detections) if d not in used_detections],
-            [track for t, track in enumerate(tracks) if t not in used_tracks],
-        )
+                unmatched_detections.remove(detections[d])
+                unmatched_tracks.remove(tracks[t])
+        return unmatched_detections, unmatched_tracks

@@ -166,10 +166,10 @@ class DashboardEngine:
         if self.pipeline is None:
             self.pipeline = self._begin()
 
-        ok, frame = self.source.read()
+        _, frame = self.source.read()
         with self._lock:
-            self._no_picture = not ok
-        if ok and frame is not None:
+            self._no_picture = frame is None
+        if frame is not None:
             self._publish(frame, self._process(self.pipeline, frame))
         elif not self.source.is_live:
             self._finish()

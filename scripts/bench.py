@@ -43,14 +43,14 @@ def milliseconds(work: Callable, inputs: list) -> float:
     return float(np.median(times[len(times) // 10 :])) * 1000
 
 
-def made_up_traffic(vehicles: int, frames: int, width: int, height: int) -> list[list[Detection]]:
-    """Boxes that move at a steady speed and jitter by a pixel, like those of a real detector."""
+def made_up_traffic(vehicles: int, width: int, height: int) -> list[list[Detection]]:
+    """200 frames of boxes that move at a steady speed and jitter by a pixel, like YOLO's."""
     rng = np.random.default_rng(0)
     size = np.array([width, height]) / 14
     place = rng.uniform([0, 0], [width, height], (vehicles, 2))
     speed = rng.normal(0, width / 400, (vehicles, 2))
     traffic = []
-    for _ in range(frames):
+    for _ in range(200):
         place = (place + speed) % [width, height]
         corner = place + rng.normal(0, 1, place.shape)
         traffic.append(
@@ -59,8 +59,8 @@ def made_up_traffic(vehicles: int, frames: int, width: int, height: int) -> list
     return traffic
 
 
-def time_the_parts(vehicles: int, width: int, height: int, frames: int = 200) -> dict[str, float]:
-    traffic = made_up_traffic(vehicles, frames, width, height)
+def time_the_parts(vehicles: int, width: int, height: int) -> dict[str, float]:
+    traffic = made_up_traffic(vehicles, width, height)
     tracker = Tracker()
     times = {"Following vehicles": milliseconds(tracker.update, traffic)}
 
@@ -88,7 +88,8 @@ def table_without_yolo() -> str:
     small, crowd = time_the_parts(10, 1280, 720), time_the_parts(40, 1280, 720)
     rows = [(part, small[part], crowd[part]) for part in small]
     big, big_crowd = time_the_parts(10, 1920, 1080), time_the_parts(40, 1920, 1080)
-    rows.append(("Drawing, at 1920x1080", list(big.values())[-1], list(big_crowd.values())[-1]))
+    drawing = "Drawing, at 1920x1080"
+    rows.append((drawing, big[drawing], big_crowd[drawing]))
     lines = ["| Per frame | 10 vehicles | 40 vehicles |", "|---|---|---|"]
     return "\n".join(lines + [f"| {part} | {a:.2f} ms | {b:.2f} ms |" for part, a, b in rows])
 

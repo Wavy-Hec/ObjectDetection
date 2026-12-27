@@ -36,9 +36,6 @@ def database(tmp_path):
     return tmp_path / "traffic.db"
 
 
-# CSV
-
-
 def test_csv(tmp_path):
     exporter = CSVExporter(tmp_path / "run.csv")
     exporter.write_tracks(CONTEXT)
@@ -61,11 +58,8 @@ def test_csv(tmp_path):
     }
     assert predicted["predicted"] == "1"
     crossing, stay = rows(tmp_path / "run_events.csv")
-    assert (crossing["kind"], crossing["where"], crossing["direction"]) == (
-        "line_cross",
-        "north",
-        "in",
-    )
+    assert (crossing["kind"], crossing["where"]) == ("line_cross", "north")
+    assert crossing["direction"] == "in"
     assert (stay["where"], stay["dwell_s"], stay["speed_kmh"]) == ("bus stop", "12.5", "48.2")
 
 
@@ -98,9 +92,6 @@ def test_csv_files_are_checked_before_emptying_them(tmp_path):
     with pytest.raises(OSError):
         CSVExporter(tmp_path / "t.csv")
     assert (tmp_path / "t.csv").read_text() == "yesterday's counts"
-
-
-# SQLite
 
 
 def test_sqlite_keeps_runs_apart(database):
@@ -184,9 +175,6 @@ def test_file_that_is_no_database(tmp_path):
     with pytest.raises(sqlite3.DatabaseError, match="not a database"):
         SQLiteExporter(tmp_path / "notes.txt")
     gc.collect()
-
-
-# A database that others use at the same time
 
 
 def test_two_runs_at_the_same_time(database):

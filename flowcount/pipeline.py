@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import numpy as np
 
 from .analytics import AnalyticsManager, Event, FrameContext
 from .detector import Detection
-from .tracker import Track
+from .tracker import Track, Tracker
 from .visualization import Canvas
 
 
@@ -29,8 +29,8 @@ class ProcessResult:
     frame_index: int  # counted from 1
     tracks: list[Track]  # the vehicles in view
     detections: list[Detection]  # YOLO's boxes; empty if it didn't run
-    events: list[Event] = field(default_factory=list)
-    fps: float = 0.0  # frames processed per second, the average of the last 30
+    events: list[Event]
+    fps: float  # frames processed per second, the average of the last 30
 
 
 class Pipeline:
@@ -40,7 +40,7 @@ class Pipeline:
     def __init__(
         self,
         detector,
-        tracker,
+        tracker: Tracker,
         *,
         analytics_manager: AnalyticsManager | None = None,
         detect_every: int = 1,
@@ -50,7 +50,6 @@ class Pipeline:
         """
         Args:
             detector: Anything with a ``detect(frame)`` method that returns Detections.
-            tracker: A Tracker.
             analytics_manager: The lines, zones, exports and recordings.
             detect_every: Run the detector only on every Nth frame. In between,
                 the tracker predicts the boxes.
@@ -60,7 +59,7 @@ class Pipeline:
         self.detector = detector
         self.tracker = tracker
         self.analytics_manager = analytics_manager or AnalyticsManager()
-        self.detect_every = max(1, int(detect_every))
+        self.detect_every = detect_every
         self.show_trails = show_trails
         self.show_speed = show_speed
         self.frame_index = 0
@@ -85,11 +84,14 @@ class Pipeline:
         if timestamp is None:
             timestamp = time.time()
 
-        detection_ran = self.frame_index % self.detect_every == 0
-        # Before the frame is counted, because this can fail. The dashboard then skips the frame.
-        detections = self.detector.detect(frame) if detection_ran else []
+        if self.frame_index % self.detect_every == 0:
+            detections = self.detector.detect(frame)
+            tracks = self.tracker.update(detections)
+        else:
+            detections = []
+            tracks = self.tracker.predict_only()
+        # Only now, because detect() can fail. The dashboard then skips the frame.
         self.frame_index += 1
-        tracks = self.tracker.update(detections) if detection_ran else self.tracker.predict_only()
 
         events = self.analytics_manager.update(
             FrameContext(tracks, self.frame_index, timestamp, frame)
@@ -129,8 +131,10 @@ class Pipeline:
 
     def _marks(self) -> dict[int, str]:
         """{track id: "counted" or "wrong_way"} for the vehicles to color."""
-        return {
-            track_id: "wrong_way" if kind == "wrong_way" else "counted"
-            for track_id, (kind, frame) in self._happened.items()
-            if kind == "wrong_way" or self.frame_index - frame < self.COUNTED_FLASH_FRAMES
-        }
+        marks = {}
+        for track_id, (kind, frame) in self._happened.items():
+            if kind == "wrong_way":
+                marks[track_id] = "wrong_way"
+            elif self.frame_index - frame < self.COUNTED_FLASH_FRAMES:
+                marks[track_id] = "counted"
+        return marks

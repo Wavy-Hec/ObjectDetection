@@ -24,39 +24,34 @@ CAMERA = "rtsp://camera.example/1"
 WEB_CAMERA = "https://camera.example/live/playlist.m3u8"
 
 
-class FakeCapture:
-    """Used in place of cv2.VideoCapture. Every property that isn't listed is 0."""
-
-    properties: dict = {}
-    requested: dict = {}
-
-    def __init__(self, *args):
-        pass
-
-    def isOpened(self):
-        return True
-
-    def get(self, prop):
-        return self.properties.get(prop, 0)
-
-    def set(self, prop, value):
-        self.requested[prop] = value
-        return True
-
-    def read(self):
-        return True, np.zeros((4, 4, 3), dtype=np.uint8)
-
-    def release(self):
-        pass
-
-
 @pytest.fixture
 def capture(monkeypatch):
-    """Replaces OpenCV's capture. Returns the class, so that a test can change it."""
+    """Replaces cv2.VideoCapture. Returns the class, so that a test can change it.
 
-    class Capture(FakeCapture):
+    Every property that isn't listed is 0.
+    """
+
+    class Capture:
         properties = {cv2.CAP_PROP_FRAME_WIDTH: 640, cv2.CAP_PROP_FRAME_HEIGHT: 480}
-        requested: dict = {}
+        requested = {}
+
+        def __init__(self, *args):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def get(self, prop):
+            return self.properties.get(prop, 0)
+
+        def set(self, prop, value):
+            self.requested[prop] = value
+
+        def read(self):
+            return True, np.zeros((4, 4, 3), dtype=np.uint8)
+
+        def release(self):
+            pass
 
     monkeypatch.setattr(cv2, "VideoCapture", Capture)
     monkeypatch.setattr(CameraSource, "FIRST_WAIT_S", 0)
@@ -79,9 +74,6 @@ def times_of(source, frames):
         assert source.read()[0]
         times.append(source.timestamp)
     return times
-
-
-# Addresses
 
 
 @pytest.mark.parametrize("webcam", ["0", 1])
@@ -138,11 +130,8 @@ def test_passwords_stay_out_of_sight(capture, monkeypatch, caplog, address, show
 
     monkeypatch.setattr(capture, "isOpened", lambda self: False)
     with pytest.raises(VideoSourceError) as problem:
-        source._open()
+        create_video_source(address)
     assert "s3cret" not in str(problem.value)
-
-
-# Video files
 
 
 def test_video_file(clip):
@@ -153,14 +142,12 @@ def test_video_file(clip):
         assert not source.read()[0]
 
 
-def test_uneven_frame_rate(capture, monkeypatch):
+def test_uneven_frame_rate(capture):
     """Phones film at an uneven rate. The times are then those in the file."""
-    clock = iter([0, 40, 80, 400, 440])
-    monkeypatch.setattr(
-        capture, "get", lambda self, prop: next(clock) if prop == cv2.CAP_PROP_POS_MSEC else 25
-    )
     source = VideoFileSource("https://example.com/phone.mp4")
-    assert times_of(source, 5) == [0.0, 0.04, 0.08, 0.4, 0.44]
+    for milliseconds in (0, 40, 80, 400, 440):
+        capture.properties[cv2.CAP_PROP_POS_MSEC] = milliseconds
+        assert times_of(source, 1) == [milliseconds / 1000]
 
 
 def test_video_without_times(capture):
@@ -213,9 +200,6 @@ def test_damaged_video_without_a_picture_size(capture, tmp_path):
         create_video_source(str(tmp_path / "day.mp4"))
 
 
-# Cameras
-
-
 def test_camera_uses_the_computers_clock(capture, monkeypatch):
     """Also after the clock was changed."""
     source = StreamSource(CAMERA)
@@ -256,16 +240,8 @@ def test_time_limits_of_a_network_camera(capture, monkeypatch):
     opened_with = []
     monkeypatch.setattr(capture, "__init__", lambda self, *given: opened_with.extend(given))
     StreamSource(CAMERA)
-    *_, limits = opened_with
-    assert limits == [
-        cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-        5000,
-        cv2.CAP_PROP_READ_TIMEOUT_MSEC,
-        5000,
-    ]
-
-
-# Cameras on the web (HLS)
+    limits = [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 5000]
+    assert opened_with[-1] == limits
 
 
 @pytest.fixture
@@ -276,37 +252,39 @@ def web_camera(capture, monkeypatch):
     ``end``. A new connection starts 50 frames back.
     """
 
-    class Clock:
+    class WebCamera:
         now, number, late, times, end = 1000.0, -1, {}, {}, 10_000
 
-        def connect(self, capture, *address):
+        def open(self):
+            return HlsSource(WEB_CAMERA)
+
+        def connect(self):
             self.number = max(self.number - 50, -1)
 
         def wait(self, seconds):
             assert seconds >= 0
             self.now += seconds
 
-        def read(self, capture):
+        def read(self):
             if self.number + 1 == self.end:
                 return False, None
             self.number += 1
             self.now += self.late.pop(self.number, 0)
-            return True, np.full((4, 4, 3), divmod(self.number, 256) + (0,), dtype=np.uint8)
+            return True, np.full((4, 4, 3), self.number)
 
-        def get(self, capture, prop):
+        def get(self, prop):
             if prop == cv2.CAP_PROP_POS_MSEC:
                 return 1000 * self.times.get(self.number, self.number / 25)
             return capture.properties.get(prop, 0)
 
-    clock = Clock()
-    monkeypatch.setattr(time, "time", lambda: clock.now)
-    monkeypatch.setattr(time, "monotonic", lambda: clock.now - 900)  # counts from another start
-    monkeypatch.setattr(time, "sleep", clock.wait)
-    monkeypatch.setattr(capture, "__init__", lambda self, *address: clock.connect(self, *address))
-    monkeypatch.setattr(capture, "read", lambda self: clock.read(self))
-    monkeypatch.setattr(capture, "get", lambda self, prop: clock.get(self, prop))
-    clock.open = lambda: HlsSource(WEB_CAMERA)
-    return clock
+    camera = WebCamera()
+    monkeypatch.setattr(time, "time", lambda: camera.now)
+    monkeypatch.setattr(time, "monotonic", lambda: camera.now - 900)  # counts from another start
+    monkeypatch.setattr(time, "sleep", camera.wait)
+    monkeypatch.setattr(capture, "__init__", lambda self, *address: camera.connect())
+    monkeypatch.setattr(capture, "read", lambda self: camera.read())
+    monkeypatch.setattr(capture, "get", lambda self, prop: camera.get(prop))
+    return camera
 
 
 def test_web_camera_plays_at_the_speed_it_filmed(web_camera):
@@ -349,7 +327,7 @@ def test_time_in_the_stream_jumps(web_camera, jump):
 def numbers_of(source, count):
     """The numbers of the next frames, or None where there is none."""
     frames = [source.read()[1] for _ in range(count)]
-    return [None if f is None else 256 * int(f[0, 0, 0]) + int(f[0, 0, 1]) for f in frames]
+    return [None if frame is None else frame[0, 0, 0] for frame in frames]
 
 
 def test_new_connection_shows_nothing_twice(web_camera):
@@ -372,8 +350,12 @@ def test_web_camera_that_has_stopped(web_camera):
 def test_web_camera_that_shows_the_same_picture(web_camera, monkeypatch, capture):
     """After a new connection, no more frames are skipped than were shown before."""
     source, reads = web_camera.open(), []
-    black = np.zeros((4, 4, 3), dtype=np.uint8)
-    monkeypatch.setattr(capture, "read", lambda self: (reads.append(self) or True, black))
+
+    def read(self):
+        reads.append(self)
+        return True, np.zeros((4, 4, 3), dtype=np.uint8)
+
+    monkeypatch.setattr(capture, "read", read)
     times_of(source, 10)
     assert len(reads) == 10
     source.cap = source._open()
@@ -394,9 +376,6 @@ def test_old_frame_after_the_time_limit(web_camera, address, limit):
     assert source.cap is not connection
 
 
-# LatestFrameGrabber
-
-
 class FakeCamera(VideoSource):
     """Its frames and timestamps are 1, 2, 3 and so on. ``works`` says which reads succeed."""
 
@@ -412,7 +391,7 @@ class FakeCamera(VideoSource):
         self.timestamp = float(self.reads)
         if not self.works(self.reads):
             return False, None
-        return True, np.full((2, 2, 3), self.reads % 256, dtype=np.uint8)
+        return True, np.full((2, 2, 3), self.reads)
 
     def release(self):
         pass
@@ -424,7 +403,7 @@ def test_grabber_skips_to_the_newest_frame():
         for _ in range(5):
             ok, frame = grabber.read()
             assert ok
-            assert frame[0, 0, 0] == grabber.timestamp % 256
+            assert frame[0, 0, 0] == grabber.timestamp
             stamps.append(grabber.timestamp)
             time.sleep(0.01)  # slower than the camera
     assert stamps == sorted(set(stamps))

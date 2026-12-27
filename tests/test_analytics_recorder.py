@@ -20,10 +20,11 @@ def recorder(tmp_path):
     return EventClipRecorder(tmp_path, fps=FPS, before_s=0.3, after_s=0.5)
 
 
-def record(recorder, events_at, frames=30):
+def record(recorder, events_at, frames=30, start=0):
     """Play a video with an event at each of these frames. Returns the length of every clip."""
     for i in range(frames):
-        recorder.process(FRAME, [event()] if i in events_at else [], i / FPS)
+        events = [event()] if i in events_at else []
+        recorder.process(FRAME, events, start + i / FPS)
     return [video_length(clip) for clip in recorder.clips]
 
 
@@ -43,8 +44,9 @@ def test_length_of_the_clips(recorder, events_at, lengths):
 def test_seconds_after_the_event(tmp_path, at):
     """28 / 30 + 3 - 3 is a tiny bit more than 28 / 30, so compare the times themselves."""
     recorder = EventClipRecorder(tmp_path, fps=30, before_s=2, after_s=3)
-    for i in range(at, at + 120):
-        recorder.process(FRAME, [event()] if i == at else [], i / 30)
+    recorder.process(FRAME, [event()], at / 30)
+    for i in range(at + 1, at + 120):
+        recorder.process(FRAME, [], i / 30)
     assert video_length(recorder.clips[0]) in (91, 92)  # the event itself, and 3 seconds
 
 
@@ -56,10 +58,10 @@ def test_steady_traffic_is_split_into_clips(recorder):
 
 
 def test_computer_clock_is_set_back(recorder):
-    for i in range(60):
-        now = i / FPS - (600 if i >= 30 else 0)
-        recorder.process(FRAME, [event()] if i in (28, 50) else [], now)
-    assert len(recorder.clips) == 2 and max(map(video_length, recorder.clips)) <= 10
+    record(recorder, [28], start=1000)
+    record(recorder, [20], start=400)
+    lengths = record(recorder, [], start=0)
+    assert len(lengths) == 2 and max(lengths) <= 10
     assert len(recorder._recent) <= 4
 
 

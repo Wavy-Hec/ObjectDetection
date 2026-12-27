@@ -40,9 +40,7 @@ class EventClipRecorder:
     ):
         """
         Args:
-            fps: Frame rate of the saved clips.
-            before_s: Seconds to include before the event.
-            after_s: Seconds to include after it.
+            before_s, after_s: Seconds to include before and after the event.
             only: Kinds of event that get a clip, e.g. ``ALERTS`` (None = all).
         """
         self.out_dir = Path(out_dir)
@@ -95,8 +93,8 @@ class EventClipRecorder:
 
     def _new_path(self, event: Event) -> Path:
         """A name with the time and the event that no file has yet."""
-        what = f"{event.kind}_{event.class_label}_{event.track_id}"
-        name = f"{time.strftime('%Y%m%d_%H%M%S')}_{re.sub(r'[^A-Za-z0-9]+', '_', what)}"
+        what = re.sub(r"[^A-Za-z0-9]+", "_", f"{event.kind}_{event.class_label}_{event.track_id}")
+        name = f"{time.strftime('%Y%m%d_%H%M%S')}_{what}"
         path = self.out_dir / f"{name}.mp4"
         number = 2
         while path.exists():

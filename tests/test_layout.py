@@ -102,7 +102,7 @@ def test_scaling(size, line):
         ({"lines": [{"name": "a", "points": [[0, 0], [9, 9]]}] * 2}, "two lines are called 'a'"),
         (
             {"lines": [{"points": [[0, 0], [9, 9]], "expects": "in"}]},
-            "line1: a line has no .*pects",
+            "line1: a line has no setting 'expects'",
         ),
         ({"zones": [{"points": [[0, 0], [1e9, 0], [9, 9]]}]}, "a point is two numbers"),
         ({"lines": [{"name": "a" * 101, "points": [[0, 0], [9, 9]]}]}, "at most 100 characters"),
@@ -149,11 +149,8 @@ def test_unmoved_lines_and_zones_keep_their_counts():
     }
     analyzers = Layout.from_dict(edited).analyzers(previous=[zone, line])
     new_zone, kept_zone, kept_line, new_line = analyzers
-    assert (kept_line.name, kept_line.total_in, kept_line.expected_direction) == (
-        "renamed",
-        7,
-        None,
-    )
+    assert (kept_line.name, kept_line.total_in) == ("renamed", 7)
+    assert kept_line.expected_direction is None
     assert (kept_zone.name, kept_zone.visits, kept_zone.dwell_alert_s) == ("longer", 3, 60)
     assert (new_line.total_in, new_zone.visits) == (0, 0)
 

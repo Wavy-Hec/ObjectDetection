@@ -15,8 +15,7 @@ import numpy as np
 import pytest
 from helpers import disk_is_full
 
-import flowcount as package
-from flowcount import cli, options
+from flowcount import __version__, cli, options
 from flowcount.analytics import AlertWebhook, CSVExporter, LineStrip
 from flowcount.cli import main, parse_points
 from flowcount.config import AppConfig
@@ -43,7 +42,7 @@ def workplace(tmp_path, monkeypatch, blob_detector):
 
 
 @pytest.fixture
-def seen_by_yolo(blob_detector, monkeypatch):
+def seen_by_yolo(blob_detector):
     """The frames that the detector was given."""
     detect, frames = blob_detector.detect, []
 
@@ -51,7 +50,7 @@ def seen_by_yolo(blob_detector, monkeypatch):
         frames.append(frame)
         return detect(frame)
 
-    monkeypatch.setattr(blob_detector, "detect", detect_and_remember, raising=False)
+    blob_detector.detect = detect_and_remember
     return frames
 
 
@@ -67,9 +66,6 @@ def table(text):
 def use_source(monkeypatch, source):
     """Open this source for any --input."""
     monkeypatch.setattr(options, "create_video_source", lambda *_, **__: source)
-
-
-# Counting
 
 
 def test_totals(road_video, capsys):
@@ -96,7 +92,7 @@ def test_detect_every(road_video, seen_by_yolo):
 
 def test_alerts_reach_csv_log_and_webhook(road_video, monkeypatch, caplog):
     sent = []
-    monkeypatch.setattr(AlertWebhook, "_post", lambda self, request, _: sent.append(request.data))
+    monkeypatch.setattr(AlertWebhook, "_post", lambda self, request: sent.append(request.data))
     outputs = "--export-csv t.csv --alert-webhook https://example.com/hook"
     assert flowcount(f"--input road.mp4 {ZONE} --dwell 0.5 {outputs}") == 0
     with open("t_events.csv", newline="") as file:
@@ -105,9 +101,6 @@ def test_alerts_reach_csv_log_and_webhook(road_video, monkeypatch, caplog):
     messages = [json.loads(data) for data in sent]
     assert [m["kind"] for m in messages] == ["dwell", "dwell_clear"]
     assert {m["source"] for m in messages} == {"road.mp4"}
-
-
-# Lines and zones
 
 
 @pytest.mark.parametrize(
@@ -144,7 +137,17 @@ def test_which_lines_are_used(road_video, tmp_path, capsys, file, flags, names):
         "frame: [320, 240]\nlines: [{name: north, points: [[0, 60], [320, 60]]}]\n"
     )
     flowcount(f"--input road.mp4 {flags}")
-    assert {row[0] for row in table(capsys.readouterr().out) if row[1:] == ["in", "out"]} == names
+    printed = table(capsys.readouterr().out)
+    assert {row[0] for row in printed if row[1:] == ["in", "out"]} == names
+
+
+def test_layout_drawn_for_a_larger_video(road_video, tmp_path, capsys):
+    """A camera can have another resolution now than when its lines were drawn."""
+    (tmp_path / "road.layout.yaml").write_text(
+        "frame: [640, 480]\nlines: [{name: north, points: [[0, 240], [640, 240]]}]\n"
+    )
+    flowcount("--input road.mp4")
+    assert ["total", "1", "1"] in table(capsys.readouterr().out)
 
 
 def test_sample_has_its_own_lines():
@@ -188,9 +191,6 @@ def test_zones_remember_as_long_as_the_tracker():
     assert analytics.analyzers[0].grace_frames == 99
 
 
-# Saving
-
-
 def test_saves_everything_it_says_it_saved(road_video, tmp_path, capsys):
     flowcount(
         "--input road.mp4 --output out/seen.mp4 --export-csv out/t.csv --export-db out/t.db "
@@ -201,8 +201,8 @@ def test_saves_everything_it_says_it_saved(road_video, tmp_path, capsys):
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("Saved")
     ]
-    names = ["seen.mp4", "t.csv", "t_events.csv", "t.db", "heat.png", "strip.jpg"]
-    assert {f"out/{name}" for name in names} < {*saved}
+    for name in ("seen.mp4", "t.csv", "t_events.csv", "t.db", "heat.png", "strip.jpg"):
+        assert f"out/{name}" in saved
     assert any(name.startswith("out/clips/") for name in saved)
     assert all((tmp_path / name).stat().st_size > 0 for name in saved)
     assert cv2.VideoCapture("out/seen.mp4").get(cv2.CAP_PROP_FRAME_COUNT) == 50
@@ -323,9 +323,6 @@ def test_full_disk_at_the_strip(road_video, monkeypatch, capsys):
     assert printed.err == "flowcount: No space left on device\n"
 
 
-# Mistakes
-
-
 @pytest.mark.parametrize(
     ("command", "message"),
     [
@@ -387,8 +384,8 @@ def test_wrong_webhook_address(road_video, tmp_path, capsys):
     outputs = "--export-csv t.csv --alert-webhook https://me:s3cret/hook"
     with pytest.raises(SystemExit):
         flowcount(f"--input road.mp4 {ZONE} --stalled {outputs}")
-    assert "alerts need an address like" in (error := capsys.readouterr().err)
-    assert "s3cret" not in error
+    error = capsys.readouterr().err
+    assert "alerts need an address like" in error and "s3cret" not in error
     assert (tmp_path / "t.csv").read_text() == "earlier results"
 
 
@@ -447,9 +444,6 @@ def test_video_without_a_frame(road_video, monkeypatch, capsys):
     monkeypatch.setattr(VideoFileSource, "read", lambda self: (False, None))
     assert flowcount("--input road.mp4") == 1
     assert "no picture in road.mp4 can be read" in capsys.readouterr().err
-
-
-# Stopping early
 
 
 @pytest.mark.parametrize("name", ["SIGINT", "SIGTERM", "SIGHUP"])
@@ -537,9 +531,6 @@ def test_stop_after(road_video, seen_by_yolo):
     assert len(seen_by_yolo) == 15
 
 
-# Cameras
-
-
 class FrontDoor(VideoSource):
     """A camera that has pictures at these times only."""
 
@@ -576,8 +567,7 @@ def test_silent_camera(monkeypatch, caplog):
 
 
 def test_camera_outage(monkeypatch, capsys):
-    class Camera(VideoSource):
-        name, width, height, fps, is_live = "front door", 320, 240, 25, True
+    class Camera(FrontDoor):
         reads = 0
 
         def read(self):
@@ -591,9 +581,6 @@ def test_camera_outage(monkeypatch, capsys):
             cv2.rectangle(frame, (100, 5 * self.reads), (140, 5 * self.reads + 28), (255,) * 3, -1)
             return True, frame
 
-        def release(self):
-            pass
-
     use_source(monkeypatch, Camera())
     monkeypatch.setattr(cli.time, "sleep", lambda _: None)
     assert flowcount("--input 0") == 0
@@ -606,18 +593,19 @@ def test_live(road_video, seen_by_yolo, monkeypatch, flag, yolo_runs):
     camera, wrapped = create_video_source("road.mp4"), []
     camera.is_live = True
 
+    def grab(source):
+        wrapped.append(source)
+        return source
+
     def press_ctrl_c(seconds):  # when the "camera" has no more frames
         raise KeyboardInterrupt
 
     use_source(monkeypatch, camera)
-    monkeypatch.setattr(options, "LatestFrameGrabber", lambda c: wrapped.append(c) or c)
+    monkeypatch.setattr(options, "LatestFrameGrabber", grab)
     monkeypatch.setattr(cli, "measure_detect_every", lambda *_: 3)
     monkeypatch.setattr(cli.time, "sleep", press_ctrl_c)
     assert flowcount(f"--input 0 --live {flag}") == 0
     assert (wrapped, len(seen_by_yolo)) == ([camera], yolo_runs)
-
-
-# The window
 
 
 @pytest.fixture
@@ -679,10 +667,7 @@ def test_fps_limit(road_video, tmp_path, monkeypatch):
     assert len(pauses) == 50 and max(pauses) <= 0.1  # as if every frame took no time
 
 
-# The program itself
-
-
 def test_python_m_flowcount():
     command = [sys.executable, "-m", "flowcount", "--version"]
     printed = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
-    assert printed == f"FlowCount {package.__version__}\n"
+    assert printed == f"FlowCount {__version__}\n"

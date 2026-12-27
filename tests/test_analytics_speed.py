@@ -1,11 +1,9 @@
 """Real speeds, from a zone with a known length."""
 
-from types import SimpleNamespace
-
 import cv2
 import numpy as np
 import pytest
-from helpers import kinds, track, watch
+from helpers import FakeCanvas, kinds, track, watch
 
 from flowcount.analytics import FrameContext, Zone
 from flowcount.analytics.speed import MOST_PLACES, is_cut_off, is_four_sided
@@ -39,7 +37,8 @@ def drive(kmh, start=-5.0, end=45.0, across=2.0, **options):
 
 
 def speed_of(frames, corners=CORNERS_PX, length=40):
-    (left,) = [e for e in watch(Zone(corners, length=length), frames, FPS) if e.kind == "zone_exit"]
+    events = watch(Zone(corners, length=length), frames, FPS)
+    (left,) = [event for event in events if event.kind == "zone_exit"]
     return left.data.get("speed_kmh")
 
 
@@ -192,12 +191,9 @@ def test_zone_needs_four_corners():
 
 
 def test_clock_stands_still():
-    zone = Zone(CORNERS_PX, length=40)
-    events = [
-        event
-        for number, tracks in enumerate(drive(60))
-        for event in zone.update(FrameContext(tracks, number, timestamp=0))
-    ]
+    zone, events = Zone(CORNERS_PX, length=40), []
+    for number, tracks in enumerate(drive(60)):
+        events += zone.update(FrameContext(tracks, number, timestamp=0))
     assert kinds(events) == ["zone_enter", "zone_exit"]
     assert "speed_kmh" not in events[-1].data
 
@@ -233,14 +229,13 @@ def test_average():
 
 def test_label_during_an_alert():
     """A vehicle that stands there is more important than the average speed."""
-    zone = Zone(CORNERS_PX, "road", stalled_alert_s=2, length=40)
-    canvas = SimpleNamespace(zone=lambda _, text, alert: texts.append(text), things=lambda _: None)
-    texts = []
+    zone, canvas = Zone(CORNERS_PX, "road", stalled_alert_s=2, length=40), FakeCanvas()
     watch(zone, drive(60), FPS)
     zone.draw(canvas)
+    assert canvas.text == "road   0 inside   60 km/h on average"
     watch(zone, [[seen(2, 20, number=2)]] * 3 * FPS, FPS, first=1000)
     zone.draw(canvas)
-    assert texts == ["road   0 inside   60 km/h on average", "road   1 inside   3 s   stalled"]
+    assert canvas.text == "road   1 inside   3 s   stalled"
 
 
 def test_in_words():

@@ -90,9 +90,9 @@ def test_fast_vehicle(skipped):
     """It moves 0.4 of its own length per frame, so up to 1.2 between two detections."""
     tracker, ids = Tracker(min_hits=1), set()
     for i in range(8):
-        for _ in range(skipped if i else 0):
-            tracker.predict_only()
         ids |= {t.id for t in tracker.update([car(40 * i * (skipped + 1))])}
+        for _ in range(skipped):
+            tracker.predict_only()
     assert ids == {1}
 
 
@@ -205,7 +205,8 @@ def rider(x, found="both", bike="bicycle"):
     """YOLO's boxes for a person on a bike: the person, the bike, or both."""
     person = Detection([x + 10, 80, x + 40, 150], "person", 0.6)
     two_wheeler = Detection([x, 110, x + 50, 170], bike, 0.5)
-    return {"both": [person, two_wheeler], "person": [person], "bike": [two_wheeler]}[found]
+    boxes = {"both": [person, two_wheeler], "person": [person], "bike": [two_wheeler]}
+    return boxes[found]
 
 
 def test_rider_and_bike_are_one():
@@ -222,6 +223,16 @@ def test_rider_or_bike_is_sometimes_missed():
     for i, found in enumerate(["person"] * 8 + ["both", "person", "bike", "both", "person"] * 3):
         tracks = tracker.update(rider(100 + 5 * i, found, "motorcycle"))
     assert ids_and_labels(tracks) == [(1, "motorcycle")]
+
+
+def test_yolo_is_unsure_about_a_cyclist():
+    """It finds the person at first, and later only the bike, with a low confidence."""
+    tracker = Tracker()
+    for i, (found, confidence) in enumerate([("person", 0.6)] * 5 + [("bike", 0.2)] * 15):
+        (box,) = rider(100 + 5 * i, found)
+        box.confidence = confidence
+        tracks = tracker.update([box])
+    assert [(t.id, t.time_since_update) for t in tracks] == [(1, 0)]
 
 
 def test_bike_is_missed_for_a_while():
@@ -245,8 +256,8 @@ def test_rider_with_a_foot_below_the_wheels():
 
 def test_one_wrong_bike_box_on_a_pedestrian():
     tracker = Tracker()
-    for i in range(10):
-        tracks = tracker.update(rider(100 + 5 * i, "bike" if i == 8 else "person"))
+    for i, found in enumerate(["person"] * 8 + ["bike", "person"]):
+        tracks = tracker.update(rider(100 + 5 * i, found))
     assert ids_and_labels(tracks) == [(1, "person")]
 
 
@@ -274,12 +285,12 @@ def test_person_near_a_bike_is_not_its_rider(person):
 
 @pytest.mark.parametrize("step", [2, 4])
 def test_person_walks_behind_parked_bikes(step):
-    tracker, labels = Tracker(), {}
+    tracker, seen = Tracker(), set()
     bikes = [Detection([x, 110, x + 30, 170], "bicycle", 0.8) for x in range(300, 470, 34)]
     for x in range(0, 600, step):
-        for t in tracker.update([*bikes, Detection([x, 50, x + 40, 165], "person", 0.8)]):
-            labels.setdefault(t.id, set()).add(t.class_label)
-    assert sorted(map(sorted, labels.values())) == [["bicycle"]] * 5 + [["person"]]
+        person = Detection([x, 50, x + 40, 165], "person", 0.8)
+        seen |= set(ids_and_labels(tracker.update([*bikes, person])))
+    assert sorted(label for _, label in seen) == ["bicycle"] * 5 + ["person"]
 
 
 def test_person_walks_past_a_hidden_cyclist():

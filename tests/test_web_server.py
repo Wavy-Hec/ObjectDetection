@@ -56,15 +56,14 @@ def test_pictures(engine, client):
     assert client.get("/heatmap.jpg").status_code == 200
 
 
-def test_counting_runs_while_the_server_does():
-    app = build_app()
-    with TestClient(app) as client:
+def test_counting_runs_while_the_server_does(engine):
+    with TestClient(build_app(engine)) as client:
         deadline = time.monotonic() + 10
         while client.get("/healthz").json() != {"status": "ok"}:
             assert time.monotonic() < deadline
             time.sleep(0.02)
         assert client.get("/api/stats").json()["mode"] == "sample"
-    assert not app.state.engine._thread.is_alive()
+    assert not engine._thread.is_alive()
 
 
 @pytest.mark.parametrize(
@@ -83,10 +82,8 @@ def test_websocket_sends_the_same_numbers(engine, client):
         assert socket.receive_json() == client.get("/api/stats").json()
 
 
-# The video stream. Read directly, because the test client would wait for its end.
-
-
 def test_video_stream(engine):
+    """Read directly, because the test client would wait for its end."""
     engine.tick()
 
     async def read():
@@ -121,9 +118,6 @@ def test_content_type_of_the_stream(engine, client):
     assert answer.headers["content-type"] == "multipart/x-mixed-replace; boundary=frame"
 
 
-# Editing the layout
-
-
 def test_layout_is_scaled_and_saved(engine, client, tmp_path):
     engine.layout_file = tmp_path / "layouts" / "junction.yaml"
     before = client.get("/api/stats").json()["layout_version"]
@@ -154,9 +148,6 @@ def test_layout_that_cannot_be_saved(engine, client, tmp_path):
     assert client.get("/api/layout").json() == before
 
 
-# Who may look
-
-
 def test_other_websites_are_refused(engine):
     app = build_app(engine, allowed_hosts=["127.0.0.1", "localhost"])
     client = TestClient(app, base_url="http://127.0.0.1:8000")
@@ -174,9 +165,6 @@ def test_other_websites_are_refused(engine):
             client.websocket_connect(address, headers={"origin": website}),
         ):
             pass
-
-
-# The command
 
 
 @pytest.fixture

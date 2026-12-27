@@ -40,7 +40,8 @@ class PageStats:
             if event.kind in ENDED_BY_EXIT:
                 continue
             if event.kind == "line_cross":
-                self.history[-1][1 if event.data["direction"] == "in" else 2] += 1
+                index = 1 if event.data["direction"] == "in" else 2
+                self.history[-1][index] += 1
             self.events.append(
                 {
                     "time": timestamp,

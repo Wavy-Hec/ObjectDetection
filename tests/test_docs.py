@@ -36,17 +36,19 @@ def numbers_in_the_code():
         for place in (module, *classes):
             for name, value in vars(place).items():
                 if name[0].isupper() and name.isupper() and isinstance(value, int | float):
-                    parents = getattr(place, "__mro__", ())[1:]
-                    own = any(name in vars(parent) for parent in parents)
-                    found[f"{place.__name__}.{name}" if own else name] = value
+                    if found.get(name, value) != value:
+                        name = f"{place.__name__}.{name}"
+                    found[name] = value
     return {**found, "COLUMN_SECONDS": stats.COLUMN_SECONDS, "PAUSES_S": AlertWebhook.PAUSES_S}
 
 
 def numbers_on_the_page():
     """The same from the tables in rules.md."""
-    rows = re.findall(r"^\| `([\w.]+)` \| ([\d., ]+) \|", RULES, flags=re.M)
-    values = {name: tuple(float(n) for n in text.split(", ")) for name, text in rows}
-    return {name: value if len(value) > 1 else value[0] for name, value in values.items()}
+    found = {}
+    for name, text in re.findall(r"^\| `([\w.]+)` \| ([\d., ]+) \|", RULES, flags=re.M):
+        values = tuple(float(number) for number in text.split(", "))
+        found[name] = values if len(values) > 1 else values[0]
+    return found
 
 
 def test_the_tables_of_numbers_match_the_code():
@@ -64,11 +66,8 @@ def commands():
 @pytest.mark.parametrize("command", commands())
 def test_every_command_is_valid(command):
     program, *arguments = shlex.split(command, comments=True)
-    args = {
-        "flowcount": cli.parse_arguments,
-        "flowcount-web": server.parse_arguments,
-        "flowcount-report": report.parse_arguments,
-    }[program](arguments)
+    modules = {"flowcount": cli, "flowcount-web": server, "flowcount-report": report}
+    args = modules[program].parse_arguments(arguments)
     if program == "flowcount" and (args.count_line or args.zone) and not args.layout:
         cli.choose_layout(args, SimpleNamespace(width=1440, height=1080))  # they make sense, too
 
@@ -98,8 +97,10 @@ def test_links_and_pictures_exist():
 
 @pytest.mark.parametrize("file", sorted(ROOT.glob("examples/*.yaml")), ids=lambda file: file.name)
 def test_example_files_can_be_read(file):
-    text = file.read_text(encoding="utf-8")
-    (Layout.load if "frame:" in text else load_config)(file)
+    if "frame:" in file.read_text(encoding="utf-8"):
+        Layout.load(file)
+    else:
+        load_config(file)
 
 
 def test_night_yaml_names_the_defaults():

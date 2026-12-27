@@ -60,6 +60,6 @@ def test_event_list():
 def test_average_speed_of_a_zone(monkeypatch, kmh):
     monkeypatch.setattr(Zone, "average_speed", kmh)
     zone = Zone([(0, 0), (9, 0), (9, 9), (0, 9)], "road", length=20)
-    result = ProcessResult(frame=None, frame_index=1, tracks=[], detections=[])
+    result = ProcessResult(frame=None, frame_index=1, tracks=[], detections=[], events=[], fps=0.0)
     (numbers,) = PageStats(duration=45).numbers(result, [zone])["zones"]
     assert (numbers["name"], numbers["average_kmh"]) == ("road", kmh)

@@ -67,17 +67,20 @@ def compare(video: Path, yolo, detect_every: int) -> list[tuple]:
         if labeled_at > now - 2:
             continue  # the video ends before it has left the zone
         ids = [i for t, i in entered[lane] if labeled_at <= t <= labeled_at + ENTERS_WITHIN_S]
-        pairs.append((lane, speeds.get((lane, ids[0])) if ids else None, real))
+        kmh = speeds.get((lane, ids[0])) if ids else None
+        pairs.append((lane, kmh, real))
     return pairs
 
 
 def real_speeds(file: Path) -> list[tuple]:
     """(seconds, lane, km/h) of every car, truck and bus that the loops measured."""
-    return [
-        (int(vehicle.get("iframe", 0)) / FPS, vehicle.get("lane"), float(loops.get("speed", 0)))
-        for vehicle in ET.parse(file).iter("vehicle")
-        if (loops := vehicle.find("radar")) is not None and vehicle.get("moto") == "False"
-    ]
+    speeds = []
+    for vehicle in ET.parse(file).iter("vehicle"):
+        loops = vehicle.find("radar")
+        if loops is not None and vehicle.attrib["moto"] == "False":
+            seconds = int(vehicle.attrib["iframe"]) / FPS
+            speeds.append((seconds, vehicle.attrib["lane"], float(loops.attrib["speed"])))
+    return speeds
 
 
 def main() -> None:
@@ -91,7 +94,9 @@ def main() -> None:
         parser.error(f"{args.folder} has no Set01_video01.h264")
 
     yolo = ObjectDetector(args.model, target_classes=set(PRESETS["traffic"]))
-    pairs = [pair for video in videos for pair in compare(video, yolo, args.detect_every)]
+    pairs = []
+    for video in videos:
+        pairs += compare(video, yolo, args.detect_every)
     print("lane      measured  on average       half within        90% within  -3 to +2 km/h")
     everything = []
     for lane in LANES:
@@ -110,13 +115,14 @@ def main() -> None:
 
 def show(name: str, kmh: np.ndarray, real: np.ndarray, vehicles: int) -> None:
     errors, percent = kmh - real, 100 * (kmh / real - 1)
-    half, most = (
-        f"{np.percentile(abs(errors), share):.1f} km/h ({np.percentile(abs(percent), share):.0f}%)"
-        for share in (50, 90)
-    )
+    measured = f"{len(kmh)} of {vehicles}"
+    row = f"{name:<6}{measured:>12}{percent.mean():>+11.1f}%"
+    for share in (50, 90):
+        within_kmh = np.percentile(abs(errors), share)
+        within_percent = np.percentile(abs(percent), share)
+        row += f"{within_kmh:.1f} km/h ({within_percent:.0f}%)".rjust(18)
     accepted = 100 * np.mean((errors >= -3) & (errors <= 2))  # others count these, too
-    print(f"{name:<6}{f'{len(kmh)} of {vehicles}':>12}{percent.mean():>+11.1f}%", end="")
-    print(f"{half:>18}{most:>18}{accepted:>14.0f}%")
+    print(f"{row}{accepted:>14.0f}%")
 
 
 if __name__ == "__main__":

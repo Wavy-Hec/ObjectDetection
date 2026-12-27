@@ -60,7 +60,9 @@ class SteadySource(VideoSource):
     def read(self) -> tuple[bool, np.ndarray | None]:
         ok, frame = self.source.read()
         self.timestamp = self.source.timestamp
-        return ok, None if frame is None else self._stabilizer.steady(frame)
+        if frame is not None:
+            frame = self._stabilizer.steady(frame)
+        return ok, frame
 
     def rewind(self) -> None:
         self.source.rewind()
@@ -75,7 +77,7 @@ class Stabilizer:
         # How the camera has moved since the first picture, as a homography: it says where each
         # place in the first picture is now. In pixels of the shrunk pictures.
         self.moved = np.eye(3)
-        self._old: np.ndarray | None = None  # the picture that new ones are compared with
+        self._old = np.empty((0, 0), np.uint8)  # the picture that new ones are compared with
         self._old_moved = np.eye(3)  # how the camera had moved when it was taken
         self._points = np.empty((0, 2), np.float32)  # in the old picture
         self._reported = (0.0, 0.0)  # how far the middle had moved in the last message
@@ -89,15 +91,12 @@ class Stabilizer:
         scale = min(1.0, LOOK_WIDTH / width)
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-        if (
-            self._old is None
-            or self._old.shape != gray.shape
-            or len(self._points) < MIN_PARTS  # it was a black picture, for example
-        ):
+        # There are too few points before the first picture, and after a black one.
+        if self._old.shape != gray.shape or len(self._points) < MIN_PARTS:
             self._remember(gray)
             return frame
 
-        found = self._compare(self._old, gray)
+        found = self._compare(gray)
         if found is not None:
             self.moved = found @ self._old_moved
         self._watch(gray, found is not None)
@@ -114,14 +113,14 @@ class Stabilizer:
         self._points = pick_points(gray)
         self._misses, self._was_found, self._frames_away = 0, False, 0
 
-    def _compare(self, old: np.ndarray, gray: np.ndarray) -> np.ndarray | None:
+    def _compare(self, gray: np.ndarray) -> np.ndarray | None:
         """The homography from the old picture to this one, or None if it can't be told."""
         last = self.moved @ np.linalg.inv(self._old_moved)
         start = cv2.perspectiveTransform(self._points[:, None], last)[:, 0]
-        there, _ = follow(self._points, old, gray, start)
+        there, _ = follow(self._points, self._old, gray, start)
         # Follow them back, too. A point that was mixed up with another one doesn't come back to
         # where it began.
-        back, is_found = follow(there, gray, old, self._points)
+        back, is_found = follow(there, gray, self._old, self._points)
         good = is_found & (np.abs(back - self._points).max(axis=1) < POINT_ERROR)
         if good.sum() < MIN_PARTS:
             return None
@@ -139,17 +138,20 @@ class Stabilizer:
 
     def _watch(self, gray: np.ndarray, is_found: bool) -> None:
         """Report a move that lasts, and remember a new picture when the old one won't do."""
-        self._misses = max(0, self._misses - 1) if is_found else self._misses + 1
-        self._was_found = self._was_found or is_found
+        if is_found:
+            self._misses = max(0, self._misses - 1)
+            self._was_found = True
+        else:
+            self._misses += 1
         height, width = gray.shape
-        ((x, y),) = cv2.perspectiveTransform(np.array([[[width / 2, height / 2]]]), self.moved)[0]
-        middle = (x - width / 2, y - height / 2)
-        away = math.dist(middle, self._reported) / width
+        x, y = cv2.perspectiveTransform(np.array([[[width / 2, height / 2]]]), self.moved)[0, 0]
+        shift = (x - width / 2, y - height / 2)
+        away = math.dist(shift, self._reported) / width
         self._frames_away = self._frames_away + 1 if away > KNOCKED else 0
 
         if self._frames_away >= LASTING and is_found:
             logger.warning("The camera has moved by %.0f%% of the picture's width", 100 * away)
-            self._reported = middle
+            self._reported = shift
             self._remember(gray)
         elif self._misses >= 2 * LASTING:
             if self._was_found:
@@ -174,7 +176,7 @@ def follow(
         winSize=(SQUARE, SQUARE),
         flags=cv2.OPTFLOW_USE_INITIAL_FLOW,
     )
-    return np.asarray(found), np.asarray(status).ravel() == 1
+    return found, status.ravel() == 1
 
 
 def pick_points(gray: np.ndarray) -> np.ndarray:

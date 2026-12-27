@@ -21,12 +21,11 @@ import signal
 import socket
 import sys
 from collections.abc import Sequence
-from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -57,11 +56,9 @@ THIS_COMPUTER = ["127.0.0.1", "localhost", "[::1]", "::1"]
 
 
 def build_app(
-    engine: DashboardEngine | None = None,
-    read_only: bool = False,
-    allowed_hosts: Sequence[str] = ("*",),
+    engine: DashboardEngine, read_only: bool = False, allowed_hosts: Sequence[str] = ("*",)
 ) -> FastAPI:
-    """The dashboard for an engine; for the sample clip if none is given.
+    """The dashboard for an engine.
 
     Args:
         read_only: Refuse layout changes. For when strangers can reach the page.
@@ -69,18 +66,16 @@ def build_app(
             refused, which stops other websites from reading a local camera
             through the visitor's own browser ("DNS rebinding").
     """
-    engine = engine or sample_engine()
 
-    @asynccontextmanager
+    @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
         engine.start()
         yield
         engine.stop()
 
     app = FastAPI(title="FlowCount", lifespan=lifespan)
-    app.state.engine = engine
     app.mount("/static", StaticFiles(directory=STATIC))
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(allowed_hosts))
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
 
     @app.get("/", include_in_schema=False)
     def page():
@@ -92,7 +87,10 @@ def build_app(
 
     @app.get("/frame.jpg")
     def frame_jpg(clean: bool = False):
-        return jpeg_response(engine.clean_jpeg() if clean else engine.latest()[1])
+        if clean:
+            return jpeg_response(engine.clean_jpeg())
+        _, jpeg = engine.latest()
+        return jpeg_response(jpeg)
 
     @app.get("/heatmap.jpg")
     def heatmap_jpg():
@@ -135,7 +133,7 @@ def build_app(
         }
 
     @app.put("/api/layout")
-    def put_layout(data: dict = Body()):  # noqa: B008 (FastAPI's way to read a JSON body)
+    def put_layout(data: dict):
         if read_only:
             raise HTTPException(403, "this dashboard is read-only")
         try:
@@ -231,13 +229,16 @@ def engine_for(args: argparse.Namespace) -> DashboardEngine:
     file = Path(args.layout) if args.layout else layout_file(source)
     layout = Layout.load(file) if args.layout and file.exists() else usual_layout(args, source)
     measure = args.live and source.is_live
+    detect_every = args.detect_every
+    if detect_every is None and not measure:
+        detect_every = 1
     return DashboardEngine(
         source,
         build_detector(args, config),
         layout,
         config,
         layout_file=file,
-        detect_every=args.detect_every or (None if measure else 1),
+        detect_every=detect_every,
         open_exporters=lambda: open_exporters(args, source),
     )
 
@@ -286,7 +287,8 @@ def main() -> None:
     if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:
         signal.signal(signal.SIGHUP, lambda *_: signal.raise_signal(signal.SIGTERM))
 
-    app = build_app(engine, args.read_only, THIS_COMPUTER if args.host in THIS_COMPUTER else ["*"])
+    allowed_hosts = THIS_COMPUTER if args.host in THIS_COMPUTER else ["*"]
+    app = build_app(engine, args.read_only, allowed_hosts)
     config = uvicorn.Config(app, log_level="warning", timeout_graceful_shutdown=2)
     with contextlib.suppress(KeyboardInterrupt):
         Server(config, engine).run(sockets=[listener])

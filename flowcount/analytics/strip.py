@@ -50,14 +50,14 @@ class LineStrip(Analyzer):
     def update(self, ctx: FrameContext) -> list[Event]:
         if ctx.frame is None or self.is_full:
             return []
-        (x1, y1), (x2, y2) = self.line.p1, self.line.p2
-        if (x1, y1) > (x2, y2):  # so that the picture doesn't depend on which side is "in"
-            x1, y1, x2, y2 = x2, y2, x1, y1
+        # Sorted, so that the picture doesn't depend on which side is "in".
+        (x1, y1), (x2, y2) = sorted([self.line.p1, self.line.p2])
         xs = np.linspace(x1, x2, self.HEIGHT, dtype=np.float32)[:, None]
         ys = np.linspace(y1, y2, self.HEIGHT, dtype=np.float32)[:, None]
         counted = self.line.total_in + self.line.total_out
-        self.counted_at += [len(self.columns)] * (counted - self._counted)
-        self._counted = counted
+        if counted > self._counted:
+            self.counted_at.append(len(self.columns))
+            self._counted = counted
         self.columns.append(cv2.remap(ctx.frame, xs, ys, cv2.INTER_LINEAR))
         self.times.append(ctx.timestamp)
         return []

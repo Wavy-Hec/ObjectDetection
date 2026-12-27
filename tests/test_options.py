@@ -41,9 +41,6 @@ def parse(tmp_path):
     return _parse
 
 
-# Settings
-
-
 def test_options_win_over_the_config_file(parse):
     _, config = parse(
         "--model a.pt --confidence 0 --imgsz 960 --device cpu "
@@ -108,9 +105,6 @@ def test_python_defaults_match_the_config():
         assert parameters[names.get(name, name)].default == value, name
 
 
-# Classes
-
-
 @pytest.mark.parametrize(
     ("flags", "config", "expected"),
     [
@@ -152,9 +146,6 @@ def test_strict_classes_only_when_asked(parse):
     assert not build_detector(*parse("--model mytraffic.pt")).strict_classes
     detector = build_detector(*parse("--model mytraffic.pt --classes tram"))
     assert detector.strict_classes and detector.model_name == "mytraffic.pt"
-
-
-# Videos and cameras
 
 
 def test_webcam_gets_the_settings(parse, monkeypatch):

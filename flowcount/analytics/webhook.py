@@ -62,7 +62,8 @@ class AlertWebhook:
     def __init__(self, url: str, source: str = ""):
         check_address(url)
         parts = urlsplit(url)
-        self.url = parts._replace(netloc=parts.netloc.rpartition("@")[2]).geturl()
+        host_and_port = parts.netloc.rpartition("@")[2]
+        self.url = parts._replace(netloc=host_and_port).geturl()
         self.source = source
         self.host = parts.hostname  # for the log: the full address may contain a token
         self._headers = {"Content-Type": "application/json"}
@@ -127,12 +128,12 @@ class AlertWebhook:
         for pause in self.PAUSES_S:
             time.sleep(pause)
             try:
-                self._post(request, self.TIMEOUT_S)
+                self._post(request)
                 return
             except Exception as error:  # whatever it is, the next alert has to be sent
                 problem = error
         logger.error("Alert not sent to %s: %s (%s)", self.host, message["text"], problem)
 
-    def _post(self, request: urllib.request.Request, timeout: float) -> None:
-        with self._open(request, timeout=timeout):
+    def _post(self, request: urllib.request.Request) -> None:
+        with self._open(request, timeout=self.TIMEOUT_S):
             pass
