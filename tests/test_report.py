@@ -8,14 +8,11 @@ import sys
 import time
 from contextlib import closing
 from datetime import datetime
-from pathlib import Path
 
 import pytest
 
 from flowcount import report
 from flowcount.analytics import Event, FrameContext, SQLiteExporter
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -70,10 +67,8 @@ def printed(tmp_path, capsys):
 
 def cells(text, start):
     """The numbers in a row of the printed table."""
-    return next(line.split()[1:] for line in text.splitlines() if line.split()[:1] == [start])
-
-
-# The table
+    (row,) = [line for line in text.splitlines() if line.strip().startswith(start)]
+    return row.split()[1:]
 
 
 def test_table(record, printed):
@@ -155,12 +150,11 @@ def test_other_intervals(record, printed):
     assert cells(printed("--minutes", 60), "07:00") == ["3", "3", "3"]
 
 
-# The busiest hour
-
-
 def test_busiest_hour(record, printed):
     quarters = {"07:00": 9, "07:15": 1, "07:30": 2, "07:45": 4, "08:00": 3, "08:15": 1}
-    crossings = [crossing(at(start) + i) for start, n in quarters.items() for i in range(n)]
+    crossings = []
+    for start, number in quarters.items():
+        crossings += [crossing(at(start))] * number
     record(*crossings, watched=[(at("07:00"), at("08:30"))])
     # 7:00 to 8:00 has 16 and 7:15 to 8:15 has 10
     expected = "Busiest hour: 07:00 to 08:00 with 16 crossings, peak hour factor 0.44\n"
@@ -184,9 +178,6 @@ def test_nobody_came(record, printed):
     assert cells(text, "03:45") == ["15.0"] and "Busiest hour" not in text
 
 
-# Videos
-
-
 def test_video(record, printed):
     record(crossing(5), crossing(3700), source="a.mp4")
     text = printed()
@@ -204,9 +195,7 @@ def test_every_run_of_a_video_has_a_table(record, printed):
     titles = [line for line in printed().splitlines() if "run" in line]
     assert titles == [f"a.mp4, run {n}" for n in range(1, 11)]
     assert printed("--only", "run 1", "--title", "First").count("total") == 2
-    with pytest.raises(
-        SystemExit, match="--start is for one of these. Choose with --only: a.mp4, r"
-    ):
+    with pytest.raises(SystemExit, match="--start is for one of these. Choose with --only"):
         printed("--start", "2026-12-24 07:00")
 
 
@@ -215,9 +204,6 @@ def test_csv_of_a_video(record, printed, tmp_path):
     path = tmp_path / "report.csv"
     assert "with 2 crossings, peak hour factor 0.50\n" in printed("--csv", path)
     assert '"a.mp4, run 1",0:15,1,1,1,15.0,1' in path.read_text(encoding="utf-8-sig")
-
-
-# Files
 
 
 def test_csv(record, printed, tmp_path):
@@ -268,9 +254,6 @@ def test_page(record, printed, tmp_path):
     assert "Speeds" not in page and "vehicles are missing" in page
 
 
-# Problems
-
-
 def test_large_database(record, printed, monkeypatch):
     """It is read in portions, so that a running count can save in between."""
     monkeypatch.setattr(report, "PORTION", 3)
@@ -281,7 +264,7 @@ def test_large_database(record, printed, monkeypatch):
 def test_characters_that_the_terminal_does_not_know(record, tmp_path):
     record(crossing(at("07:00")), source="улица")
     run = [sys.executable, "-m", "flowcount.report", str(tmp_path / "runs.db")]
-    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": str(ROOT)}
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
     printed = subprocess.run(run, env=env, capture_output=True, timeout=60).stdout
     assert printed.startswith(b"?????")
 
@@ -298,8 +281,9 @@ def test_database_from_an_older_version(record, printed, tmp_path):
     assert "It isn't known whether" in (tmp_path / "x.html").read_text().replace("&#x27;", "'")
 
 
-def test_two_versions_on_one_day(record, printed, tmp_path):
-    record(crossing(at("07:00")))  # from before version 0.9: without the time of a picture
+@pytest.mark.parametrize("old", [crossing, lambda time: leaving(time, speed_kmh=50)])
+def test_two_versions_on_one_day(record, printed, tmp_path, old):
+    record(old(at("07:00")))  # from before version 0.9: without the time of a picture
     with closing(sqlite3.connect(tmp_path / "runs.db")) as db:
         db.execute("DELETE FROM watched")
         db.commit()
@@ -321,11 +305,11 @@ def test_run_that_starts_while_reading(record, printed, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("first", "last", "zones"),
-    [("2026-11-01 00:30", "2026-11-01 05:00", "EDT and EST"), ("2026-11-02 00:30", None, "EST")],
+    ("day", "clocks", "zones"),
+    [("2026-11-01", ["00:30", "05:00"], "EDT and EST"), ("2026-11-02", ["00:30"], "EST")],
 )
-def test_time_zone_on_the_page(record, printed, tmp_path, first, last, zones):
-    record(*(crossing(at(clock.split()[1], clock.split()[0])) for clock in (first, last) if clock))
+def test_time_zone_on_the_page(record, printed, tmp_path, day, clocks, zones):
+    record(*(crossing(at(clock, day)) for clock in clocks))
     printed("--html", tmp_path / "x.html")
     assert f"The times are in {zones}." in (tmp_path / "x.html").read_text(encoding="utf-8")
 

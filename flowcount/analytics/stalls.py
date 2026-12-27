@@ -116,10 +116,8 @@ class StallWatch:
                 if not any(stall.is_about(visit) for stall in self._stalls):
                     new.append(_Alert.start("stalled", zone, visit, now))
                     # If it was reported at another place before, that alert ends first.
-                    ended += [
-                        stall
-                        for stall in self._stalls
-                        if stall.visit is visit and stall.last != now and stall not in ended
-                    ]
+                    for stall in self._stalls:
+                        if stall.visit is visit and stall.last != now and stall not in ended:
+                            ended.append(stall)
         self._stalls = [stall for stall in self._stalls if stall not in ended] + new
         return [stall.end() for stall in ended] + [stall.event for stall in new]

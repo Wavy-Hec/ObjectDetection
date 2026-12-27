@@ -41,7 +41,7 @@ class BoxMotion:
 
     def _size(self) -> np.ndarray:
         """The scale of each number: the width for x and width, the height for y and height."""
-        width, height = np.maximum(self.value[2:], 1.0)
+        width, height = self.value[2:]
         return np.array([width, height, width, height])
 
     def predict(self) -> None:

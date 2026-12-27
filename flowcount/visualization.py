@@ -85,9 +85,12 @@ class Canvas:
             return
         boxes = [self._move_inside(place, w, h) for place in places]
         free = [box for box in boxes if not any(_touch(box, other) for other in self._labels)]
-        if not free and not required:
+        if free:
+            box = free[0]
+        elif required:
+            box = boxes[0]
+        else:
             return
-        box = (free or boxes)[0]
         left, top, right, bottom = box
         self.frame[top:bottom, left:right] = plate
         self._labels.append(box)
@@ -105,8 +108,8 @@ class Canvas:
 
     def _move_inside(self, place: Point, width: int, height: int) -> Box:
         """The box of a label at this place, moved into the picture if necessary."""
-        left = int(np.clip(place[0], 0, max(0, self.width - width)))
-        top = int(np.clip(place[1], 0, max(0, self.height - height)))
+        left = int(np.clip(place[0], 0, self.width - width))
+        top = int(np.clip(place[1], 0, self.height - height))
         return left, top, left + width, top + height
 
     def boxes(
@@ -161,7 +164,7 @@ class Canvas:
             color, background = LABEL_COLORS[mark]
             self.label(text, [(left, top - height)], color, background, required=False)
 
-    def _trail(self, track: Track, opacity: float = 0.55) -> None:
+    def _trail(self, track: Track) -> None:
         """Draw the path of a vehicle, unless it stands still."""
         points = np.array(track.history[-TRAIL_LENGTH:], dtype=float)
         x1, y1, x2, y2 = track.bbox
@@ -179,7 +182,7 @@ class Canvas:
             drawn = area.copy()
             path = (points - (left, top)).round().astype(np.int32)
             cv2.polylines(drawn, [path], False, WHITE, line, cv2.LINE_AA)
-            area[:] = cv2.addWeighted(drawn, opacity, area, 1 - opacity, 0)
+            area[:] = cv2.addWeighted(drawn, 0.55, area, 0.45, 0)
 
     def paths(self, paths: Iterable[np.ndarray]) -> None:
         """Thin white lines where vehicles have driven."""
@@ -193,8 +196,8 @@ class Canvas:
         color = RED if alert else YELLOW
         ends = (round(p1[0]), round(p1[1])), (round(p2[0]), round(p2[1]))
         self._lines.append(ends)
-        for stroke, width in ((INK, self._px(5)), (color, self._px(3))):  # a dark edge
-            cv2.line(self.frame, ends[0], ends[1], stroke, width, cv2.LINE_AA)
+        cv2.line(self.frame, *ends, INK, self._px(5), cv2.LINE_AA)  # a dark edge
+        cv2.line(self.frame, *ends, color, self._px(3), cv2.LINE_AA)
 
         inward = inward_angle(p1, p2)
         text = (name, inward, f"{ins:,} in", inward + 180, f"{outs:,} out")
@@ -252,7 +255,7 @@ class Canvas:
             corners = (round(x1) - space, round(y1) - space), (round(x2) + space, round(y2) + space)
             cv2.rectangle(self.frame, *corners, RED, self._px(2.5))
 
-    def shapes(self, detections: Sequence[Detection], opacity: float = 0.35) -> None:
+    def shapes(self, detections: Sequence[Detection]) -> None:
         """Tint the exact shape of every detection that has one (--segmentation)."""
         for det in detections:
             if det.mask is None:
@@ -261,7 +264,7 @@ class Canvas:
             if mask.shape != (self.height, self.width):
                 mask = cv2.resize(mask, (self.width, self.height))
             inside = mask > 0.5
-            tinted = self.frame[inside] * (1 - opacity) + np.array(WHITE) * opacity
+            tinted = self.frame[inside] * 0.65 + np.array(WHITE) * 0.35
             self.frame[inside] = tinted.astype(np.uint8)
 
 
@@ -290,18 +293,18 @@ def _draw_plate(parts: tuple, height: int, color: tuple, background: tuple) -> n
 
     widths = [int(font.getlength(p)) if isinstance(p, str) else arrow for p in parts]
     # After an arrow comes a narrow space, after a text a wide one.
-    spaces = [2 * space if isinstance(p, str) else space for p in parts[:-1]]
-    image = Image.new(
-        "RGB", (sum(widths) + sum(spaces) + 2 * pad, ascent + descent + pad // 2), background
-    )
-    draw, x = ImageDraw.Draw(image), pad
-    for part, width, after in zip(parts, widths, [*spaces, 0], strict=True):
+    spaces = [2 * space if isinstance(p, str) else space for p in parts]
+    full_width = pad + sum(widths) + sum(spaces[:-1]) + pad
+    image = Image.new("RGB", (full_width, ascent + descent + pad // 2), background)
+    draw = ImageDraw.Draw(image)
+    x = pad
+    for part, width, after in zip(parts, widths, spaces, strict=True):
         if isinstance(part, str):
             draw.text((x, pad // 2), part, font=font, fill=color)
         else:
             draw.polygon(_arrow(x + arrow / 2, pad // 2 + ascent * 0.62, arrow, part), fill=color)
         x += width + after
-    shrunk = (max(1, image.width // big), max(1, image.height // big))
+    shrunk = (image.width // big, image.height // big)
     return cv2.resize(np.asarray(image), shrunk, interpolation=cv2.INTER_AREA)
 
 

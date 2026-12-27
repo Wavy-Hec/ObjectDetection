@@ -50,18 +50,18 @@ class _Steps:
 
     @classmethod
     def of(cls, paths: Iterable[Sequence[tuple[float, float, float]]]) -> _Steps:
-        rows = [
-            (vehicle, *a[:2], *b[:2], b[2], min(i, len(path) - 2 - i))
-            for vehicle, path in enumerate(paths)
-            for i, (a, b) in enumerate(pairwise(path))
-        ]
+        rows = []
+        for vehicle, path in enumerate(paths):
+            for i, ((x1, y1, _), (x2, y2, size)) in enumerate(pairwise(path)):
+                depth = min(i, len(path) - 2 - i)
+                rows.append((vehicle, x1, y1, x2, y2, size, depth))
         table = np.array(rows, dtype=float).reshape(-1, 7)
         return cls(table[:, 0], table[:, 1:3], table[:, 3:5], table[:, 5], table[:, 6])
 
     def __len__(self) -> int:
         return len(self.vehicle)
 
-    def __getitem__(self, rows: np.ndarray | slice) -> _Steps:
+    def __getitem__(self, rows: np.ndarray) -> _Steps:
         return _Steps(
             self.vehicle[rows], self.start[rows], self.end[rows], self.size[rows], self.depth[rows]
         )
@@ -90,8 +90,7 @@ class LayoutLearner(Analyzer):
         self._frame: np.ndarray | None = None
 
     def update(self, ctx: FrameContext) -> list[Event]:
-        if ctx.frame is not None:
-            self._frame = ctx.frame
+        self._frame = ctx.frame
         for track in ctx.tracks:
             if track.time_since_update or track.class_label == "person":
                 continue
@@ -134,11 +133,12 @@ class LayoutLearner(Analyzer):
         canvas.paths([np.array(path)[:, :2] for path in self.paths.values()])
         layout = Layout((canvas.width, canvas.height))
         for line in lines:
-            ends = (line.p1.round().astype(int).tolist(), line.p2.round().astype(int).tolist())
+            ends = np.round([line.p1, line.p2]).astype(int).tolist()
             # Cut off what is outside the picture, so that both ends can be dragged.
-            _, a, b = cv2.clipLine((0, 0, canvas.width, canvas.height), *ends)
-            p1, p2 = (int(a[0]), int(a[1])), (int(b[0]), int(b[1]))
-            name = ("up", "right", "down", "left")[round(inward_angle(p1, p2) / 90) % 4]
+            _, (x1, y1), (x2, y2) = cv2.clipLine((0, 0, canvas.width, canvas.height), *ends)
+            p1, p2 = (x1, y1), (x2, y2)
+            quarter_turns = round(inward_angle(p1, p2) / 90) % 4
+            name = ("up", "right", "down", "left")[quarter_turns]
             layout.lines.append(LineSpec(name, (p1, p2)))
             canvas.count_line(p1, p2, name, line.ins, line.outs)
         canvas.write_labels()
@@ -186,11 +186,12 @@ def _best_line(
         left = max(left, (where[first - 1] + where[first]) / 2)
     if last + 1 < len(where):
         right = min(right, (where[last] + where[last + 1]) / 2)
+    earlier = [vehicle for line in lines for vehicle in line.vehicles]
     return ProposedLine(
         p1=place + left * along,
         p2=place + right * along,
         travel=moved[ins].sum(axis=0),
-        vehicles=np.setdiff1d(steps.vehicle[ins], [v for line in lines for v in line.vehicles]),
+        vehicles=np.setdiff1d(steps.vehicle[ins], earlier),
         ins=len(ins),
         outs=last + 1 - first - len(ins),
         depth=float(steps.depth[ins].mean()),

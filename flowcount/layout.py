@@ -113,7 +113,8 @@ class Layout:
         try:
             data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
             if isinstance(data, dict) and (unknown := data.keys() - {"frame", "lines", "zones"}):
-                raise ValueError(f"no setting {unknown.pop()!r}; there are frame, lines and zones")
+                name = min(unknown, key=str)
+                raise ValueError(f"no setting {name!r}; there are frame, lines and zones")
             return cls.from_dict(data)
         except FileNotFoundError:
             raise ValueError(f"no such layout file: {path}") from None
@@ -190,7 +191,7 @@ def _items(data: dict, kind: str):
                 f"{name[:20]}...: a name can have at most {MAX_NAME_LENGTH} characters"
             )
         if unknown := item.keys() - {"name", "points", *settings}:
-            raise ValueError(f"{name}: a {kind} has no setting {sorted(map(str, unknown))[0]!r}")
+            raise ValueError(f"{name}: a {kind} has no setting {min(unknown, key=str)!r}")
         if name in names:
             raise ValueError(f"two {kind}s are called {name!r}")
         names.add(name)
@@ -220,7 +221,7 @@ def _read_zone(name: str, item: dict, points: tuple) -> ZoneSpec:
             unit = "meters" if setting == "length" else "seconds"
             raise ValueError(
                 f"{name}: {setting} should be a number of {unit}, more than 0 and less than "
-                f"{LARGEST_NUMBER:,.0f}, got {value!r}"
+                f"{LARGEST_NUMBER:,}, got {value!r}"
             )
     if settings["length"] and not is_four_sided(points):
         raise ValueError(

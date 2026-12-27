@@ -196,8 +196,9 @@ def is_sample(args: argparse.Namespace) -> bool:
 
 
 def open_source(args: argparse.Namespace, config: AppConfig) -> VideoSource:
-    source: VideoSource = create_video_source(
-        str(sample.VIDEO) if is_sample(args) else args.input,
+    video = str(sample.VIDEO) if is_sample(args) else args.input
+    source = create_video_source(
+        video,
         webcam_width=config.video.webcam_width,
         webcam_height=config.video.webcam_height,
         webcam_fps=config.video.webcam_fps,
@@ -212,8 +213,9 @@ def open_source(args: argparse.Namespace, config: AppConfig) -> VideoSource:
 def layout_file(source: VideoSource) -> Path:
     """Where the lines drawn for a video are kept: traffic.mp4 -> traffic.layout.yaml."""
     name = source.name.split("://")[-1] if source.is_live else Path(source.name).stem
+    name = re.sub(r"[^\w.-]+", "_", name)
     # A file name has at most 255 bytes, and on Windows a whole path has at most 260 characters.
-    name = re.sub(r"[^\w.-]+", "_", name).encode()[:150].decode(errors="ignore")
+    name = name.encode()[:150].decode(errors="ignore")
     return Path(f"{name}.layout.yaml")
 
 
@@ -225,7 +227,7 @@ def usual_layout(args: argparse.Namespace, source: VideoSource) -> Layout:
     file = layout_file(source)
     if file.exists():
         logger.info("Lines and zones from %s", file)
-        return Layout.load(file)
+        return Layout.load(file).scaled_to(source.width, source.height)
     if is_sample(args):
         return Layout.load(sample.LAYOUT)
     logger.info("No line or zone given, so counting across the middle of the picture")
@@ -253,7 +255,7 @@ def read_classes(words: list[str], model_name: str) -> set[str]:
     Without this check, a typo would download YOLO-World, a much larger model that is used
     when an official model doesn't know a name.
     """
-    names = {name.strip().lower() for word in words for name in word.split(",")} - {""}
+    names = {name.strip().lower() for name in ",".join(words).split(",")} - {""}
     if is_official(model_name):
         for name in sorted(names - COCO_CLASSES):
             similar = difflib.get_close_matches(name, COCO_CLASSES, n=1, cutoff=SIMILAR_NAME)
@@ -328,10 +330,11 @@ def measure_detect_every(detector, frame, fps: float) -> int:
         detector.detect(frame)
     seconds = (time.perf_counter() - start) / TIMED_RUNS
     every = min(MAX_LIVE_DETECT_EVERY, max(1, math.ceil(seconds * fps)))
+    how_often = "every frame" if every == 1 else f"1 frame in {every}"
     logger.info(
         "YOLO takes %.0f ms and a frame arrives every %.0f ms: running it on %s",
         seconds * 1000,
         1000 / fps,
-        "every frame" if every == 1 else f"1 frame in {every}",
+        how_often,
     )
     return every

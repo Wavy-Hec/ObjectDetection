@@ -8,8 +8,8 @@ Three kinds of model work:
   model, so it is used only for classes that are not in COCO.
 * A model you trained yourself knows the classes it was trained on.
 
-These can also be exported to OpenVINO, ONNX (.onnx) and TensorRT (.engine), which are
-faster on some computers. docs/jetson.md is about TensorRT.
+All but YOLO-World can also be exported to OpenVINO, ONNX (.onnx) and TensorRT (.engine), which
+are faster on some computers. docs/jetson.md is about TensorRT.
 """
 
 from __future__ import annotations
@@ -49,7 +49,6 @@ WORLD_IOU = 0.5
 # YOLO-World reads its class names as text. Words that can mean several things are sent as a
 # longer description.
 WORLD_CLASS_PROMPTS = {
-    # Tools
     "screwdriver": "screwdriver tool with handle",
     "hammer": "hammer tool with handle",
     "wrench": "metal wrench tool",
@@ -58,14 +57,12 @@ WORLD_CLASS_PROMPTS = {
     "saw": "hand saw tool",
     "tape": "roll of tape",
     "ruler": "ruler measuring tool",
-    # Stationery
     "pen": "pen for writing",
     "pencil": "pencil for writing",
     "marker": "marker pen",
     "stapler": "stapler on desk",
     "notebook": "paper notebook",
     "eraser": "eraser for pencil",
-    # Accessories
     "glasses": "eyeglasses on face",
     "watch": "wristwatch on wrist",
     "hat": "hat on head",
@@ -121,8 +118,6 @@ class ObjectDetector:
     """YOLO. The model is loaded by ``load()``, or else on the first frame."""
 
     DEFAULT_WORLD_MODEL = "yolov8x-worldv2.pt"
-
-    # The lowest confidence used with YOLO-World.
     LOWEST_WORLD_CONFIDENCE = 0.35
 
     def __init__(
@@ -166,12 +161,11 @@ class ObjectDetector:
         self.min_box_size = min_box_size
         self.nms_iou = nms_iou
         self.strict_classes = strict_classes
-        self.is_world_model = "world" in Path(model_name).name.lower()
         unknown = (target_classes or set()) - COCO_CLASSES
         if unknown and is_official(model_name):
             logger.info("YOLO doesn't know %s, so using YOLO-World", ", ".join(sorted(unknown)))
             model_name = self.DEFAULT_WORLD_MODEL
-            self.is_world_model = True
+        self.is_world_model = "world" in Path(model_name).name.lower()
 
         self.conf_threshold = conf_threshold
         if self.is_world_model and conf_threshold < self.LOWEST_WORLD_CONFIDENCE:
@@ -306,7 +300,7 @@ class ObjectDetector:
         smallest = self.min_box_size * min(width / 1280, height / 720)
 
         detections = []
-        for i, row in enumerate(result.boxes.data.cpu().numpy().tolist()):
+        for i, row in enumerate(result.boxes.data.tolist()):
             x1, y1, x2, y2, confidence, class_id = row
             if min(x2 - x1, y2 - y1) < smallest:
                 continue

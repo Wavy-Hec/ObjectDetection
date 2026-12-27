@@ -47,9 +47,11 @@ def join_riders(
     bikes = [d for d in detections if d.class_label in BIKES and not is_parked(d)]
     joined: list[Detection] = []
     for det in detections:
+        if det in people and any(is_on(det, bike) for bike in bikes):
+            continue
         if det in bikes:
             rider = next((person for person in people if is_on(person, det)), None)
-            joined.append(BikeWithRider(det, rider) if rider else det)
-        elif det.class_label != "person" or not any(is_on(det, bike) for bike in bikes):
-            joined.append(det)
+            if rider:
+                det = BikeWithRider(det, rider)
+        joined.append(det)
     return joined

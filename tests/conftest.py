@@ -11,17 +11,15 @@ from flowcount.video_writer import VideoWriter
 class BlobDetector:
     """Finds bright rectangles. That is enough for the ``road_video``."""
 
-    model_name = "blobs"
-
     def load(self):
         pass
 
     def detect(self, frame):
         bright = (cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) > 128).astype(np.uint8)
-        count, _, stats, _ = cv2.connectedComponentsWithStats(bright)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(bright)
         return [
-            Detection([float(x), float(y), float(x + w), float(y + h)], "car", 0.9)
-            for x, y, w, h, area in stats[1:count]
+            Detection([x, y, x + w, y + h], "car", 0.9)
+            for x, y, w, h, area in stats[1:].tolist()
             if area > 200
         ]
 

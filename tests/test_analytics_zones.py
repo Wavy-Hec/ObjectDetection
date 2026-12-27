@@ -2,7 +2,7 @@
 
 import numpy as np
 import pytest
-from helpers import kinds, track, watch
+from helpers import FakeCanvas, kinds, track, watch
 
 from flowcount.analytics import FrameContext, Zone
 from flowcount.analytics.base import how_long
@@ -19,9 +19,6 @@ def zone():
 def car(x=200, y=200, number=1):
     """A car that touches the road at (x, y)."""
     return track(number, [x - 20, y - 40, x + 20, y])
-
-
-# Entering, leaving and staying
 
 
 def test_one_visit():
@@ -79,7 +76,8 @@ def test_moving_car_vanishes():
 def test_computer_clock_is_changed(jump):
     zone, events = Zone(SQUARE, dwell_alert_s=40, stalled_alert_s=20), []
     for i in range(50):
-        events += zone.update(FrameContext([car()], i, 1e9 + i + (jump if i >= 10 else 0)))
+        change = jump if i >= 10 else 0
+        events += zone.update(FrameContext([car()], i, 1e9 + i + change))
     assert [(e.kind, e.frame_index) for e in events] == [
         ("zone_enter", 0),
         ("stalled", 21),  # the second in which the clock was changed is missing
@@ -92,9 +90,6 @@ def test_computer_clock_is_changed(jump):
 def test_zone_needs_three_points():
     with pytest.raises(ValueError, match="at least 3 points"):
         Zone(SQUARE[:2])
-
-
-# Parked vehicles that are hidden, or get a new track id
 
 
 @pytest.mark.parametrize("number", [1, 2])
@@ -150,9 +145,6 @@ def test_moving_car_gets_a_new_number(zone):
     assert kinds(watch(zone, before + [[], []] + after + [[]] * 40)) == ["zone_enter", "zone_exit"]
 
 
-# One vehicle or two?
-
-
 def test_cars_next_to_each_other():
     zone = Zone(SQUARE)
     watch(zone, [[car(150), car(160, number=2)]])  # there from the start
@@ -204,9 +196,6 @@ def test_second_box_starts_outside_the_zone(zone):
     assert (zone.visits, zone.inside) == (1, 1)
 
 
-# The video and the report
-
-
 def test_zone_turns_red():
     zone = Zone(SQUARE, "z", dwell_alert_s=5)
 
@@ -238,8 +227,6 @@ def test_how_long(seconds, words):
     assert how_long(seconds) == words
 
 
-# Alerts for vehicles that stand still, and for people
-
 STANDING = [460, 150, 540, 200]
 
 
@@ -269,13 +256,6 @@ def test_vehicle_stops(road):
 
 
 def test_label_on_the_video(road):
-    class FakeCanvas:
-        def zone(self, polygon, text, alert):
-            self.text = text
-
-        def things(self, boxes):
-            pass
-
     canvas = FakeCanvas()
     road.draw(canvas)
     assert canvas.text == "road   0 inside"
@@ -345,10 +325,10 @@ def test_slow_traffic(road):
 
 def test_new_cars_appear_at_the_same_spot(road):
     """One every second, as on a highway. Each is in view for two seconds."""
-    frames = [
-        [vehicle(140 + 30 * (i - 10 * n), n) for n in range(30) if 0 <= i - 10 * n < 20]
-        for i in range(300)
-    ]
+    frames = [[] for _ in range(310)]
+    for number in range(30):
+        for i in range(20):
+            frames[10 * number + i].append(vehicle(140 + 30 * i, number))
     assert alerts(watch(road, frames)) == []
     assert road.visits == 30
 
@@ -374,8 +354,9 @@ def test_stalled_truck_changes_its_box(road):
     frames = []
     for i in range(600):
         box = [400, 150, 460, 200] if i // 70 % 2 else [400, 150, 620, 210]
-        truck = track(1 + i // 100, box, "truck" if i // 50 % 2 else "car")
-        frames.append([] if 300 <= i < 350 else [truck])
+        label = "truck" if i // 50 % 2 else "car"
+        frames.append([track(1 + i // 100, box, label)])
+    frames[300:350] = [[]] * 50
     assert kinds(watch(road, frames)) == ["zone_enter", "stalled"]
 
 
@@ -401,23 +382,22 @@ def test_queue_moves_up(road):
     for i in range(1200):
         moved = 100 * (i // 200 + min(1, i % 200 / 20))
         frames.append([vehicle(moved - 100 * n, n) for n in range(5) if moved - 100 * n > 0])
-    events = alerts(
-        watch(Zone([(0, 100), (2000, 100), (2000, 300), (0, 300)], "road", None, 10), frames)
-    )
+    events = alerts(watch(road, frames))
     assert [kind for kind, _ in events if kind.startswith("congestion")] == ["congestion"]
 
 
 def test_queue_is_one_alert(road):
-    """Four cars stop one after the other. After 40 s, the first three drive on."""
+    """Three cars stop one after the other. After 40 s, the first two drive on."""
     frames = []
     for i in range(900):
-        x = [min(800 - 150 * n, 10 * (i - 30 * n)) for n in range(4)]
+        x = [min(800 - 150 * n, 10 * (i - 30 * n)) for n in range(3)]
         if i > 400:
-            x[:3] = [stop + 20 * (i - 400) for stop in x[:3]]
-        frames.append([vehicle(x[n], n) for n in range(4) if x[n] > 0])
+            x[:2] = [stop + 20 * (i - 400) for stop in x[:2]]
+        frames.append([vehicle(x[n], n) for n in range(3) if x[n] > 0])
     events = watch(road, frames)
-    (_, began), (_, ended), (_, stalled) = alerts(events)
-    assert [kind for kind, _ in alerts(events)] == ["congestion", "congestion_clear", "stalled"]
-    assert next(e for e in events if e.kind == "congestion").data["vehicles"] == 4
-    assert (began, ended) == (17.6, 40)
-    assert stalled == 50.1  # the fourth car, once the queue has been gone for 10 s
+    assert alerts(events) == [
+        ("congestion", 17.6),
+        ("congestion_clear", 40),
+        ("stalled", 50.1),  # the third car, once the queue has been gone for 10 s
+    ]
+    assert next(e for e in events if e.kind == "congestion").data["vehicles"] == 3

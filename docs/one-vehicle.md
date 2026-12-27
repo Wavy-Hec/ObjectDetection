@@ -25,10 +25,10 @@ there car 30 is a different one.)
 expected the car: 1 is the same box, 0 is another place (this is called IOU). "Past the line" is the
 distance of the middle of the box from the line, in pixels. It is negative until the car gets there.
 
-1. **Read a frame.** [`watch`](../flowcount/cli.py#L433) reads it from the video and gives it to
-   [`process_frame`](../flowcount/pipeline.py#L73), which does all the other steps, one after the other. In
+1. **Read a frame.** [`watch`](../flowcount/cli.py#L440) reads it from the video and gives it to
+   [`process_frame`](../flowcount/pipeline.py#L72), which does all the other steps, one after the other. In
    the dashboard, `tick` in `web/engine.py` does the work of `watch`.
-2. **Find the vehicles.** [`detect`](../flowcount/detector.py#L300) returns YOLO's boxes. For the sample
+2. **Find the vehicles.** [`detect`](../flowcount/detector.py#L294) returns YOLO's boxes. For the sample
    clip in the dashboard, they come from a file. In frames 91 and 92, one of them is already around our car,
    but YOLO is only 24% and 32% sure. In frame 93 it is 44%.
 3. **Give it a number.** [`update`](../flowcount/tracker.py#L212) tries to match every box with a vehicle it
@@ -38,19 +38,19 @@ distance of the middle of the box from the line, in pixels. It is negative until
 4. **Find it again.** In frame 94, YOLO misses the car. In frame 95, it is only 23% sure, and takes it for a
    truck. That isn't enough for a new vehicle, but in its second round `update` uses such boxes to continue
    one. Cars and trucks may be matched, because YOLO mixes them up. The car has moved far in two frames, and
-   its speed isn't known yet. So [`_match`](../flowcount/tracker.py#L316) makes both boxes larger, and they
+   its speed isn't known yet. So [`_match`](../flowcount/tracker.py#L312) makes both boxes larger, and they
    overlap by 0.47. Without that it would be 0.296, and 0.3 is needed (`iou_threshold`).
 5. **Predict where it will be.** Now it has a speed: 14 pixels to the right and 13 up in each frame.
    [`predict`](../flowcount/motion.py#L47) moves the box by that before every frame, and
    [`correct`](../flowcount/motion.py#L55) adjusts box and speed whenever YOLO has found the car. In frame
    96, the predicted box and YOLO's box already overlap by 0.88. When YOLO misses the car in frame 97, its
    box just moves on.
-6. **Show it.** [`_in_view`](../flowcount/tracker.py#L250) passes on only the vehicles that were detected at
+6. **Show it.** [`_in_view`](../flowcount/tracker.py#L249) passes on only the vehicles that were detected at
    least three times (`min_hits`), because YOLO sometimes sees one where there is none. It also leaves a
    vehicle out while YOLO has missed it more than once in a row (`output_coast`). The line then looks back
    to the place where the car was first detected, so a crossing before this moment still counts
-   ([`_where_it_came_from`](../flowcount/analytics/line_counter.py#L149)).
-7. **Count it.** In every frame, [`_crossed_to`](../flowcount/analytics/line_counter.py#L108) checks which
+   ([`_where_it_came_from`](../flowcount/analytics/line_counter.py#L146)).
+7. **Count it.** In every frame, [`_crossed_to`](../flowcount/analytics/line_counter.py#L105) checks which
    side of the line the car is on, and whether its way there cuts the line between its two ends. (Cars on
    the other side of the road pass far beyond the end.) In frame 145 the middle of its box is past the line,
    but only by 0.1 pixels. Boxes jitter, so it has to be past by a tenth of the box's shorter side, which is
@@ -90,10 +90,10 @@ The perspective of this zone is in nine numbers:
    (735, 465), (837, 324) and (585, 333). They become the corners of a square: (0, 0), (1, 0), (1, 1) and
    (0, 1). OpenCV works out the table of 3 x 3 numbers above, which does this. It is called a homography. With
    it, every point in the zone gets a place from 0 to 1 along it. Here, 0 is the end close to the camera.
-2. **Note where it is.** In every frame, [`_follow`](../flowcount/analytics/zones.py#L125) takes the middle of
+2. **Note where it is.** In every frame, [`_follow`](../flowcount/analytics/zones.py#L123) takes the middle of
    the lower edge of the car's box ([`foot`](../flowcount/analytics/zones.py#L288)), because that is about
    where it touches the road. The table is only right for points on the road. With the middle of the box, the
-   result would be 117 km/h. [`_shows_the_place`](../flowcount/analytics/zones.py#L158) leaves out frames in
+   result would be 117 km/h. [`_shows_the_place`](../flowcount/analytics/zones.py#L156) leaves out frames in
    which YOLO missed the car or found it outside the zone, and frames in which the edge of the picture cuts it
    off.
 3. **Take out the perspective.** [`add`](../flowcount/analytics/speed.py#L47) multiplies the table with
@@ -103,7 +103,7 @@ The perspective of this zone is in nine numbers:
    camera, and that is what removes the perspective. In the distance, the car moves 4.4 pixels between two
    frames, and close to the camera 9.3. But both are 0.032 of the zone, or 1.9 m. Car 8 gets 29 such places. If
    a vehicle has more than 300, every second one is dropped, so that a parked one doesn't fill the memory.
-4. **Wait until it has left.** Then [`_close`](../flowcount/analytics/zones.py#L234) asks for the speed, except
+4. **Wait until it has left.** Then [`_close`](../flowcount/analytics/zones.py#L232) asks for the speed, except
    for people.
 5. **Find out which way the road goes.** The square has two directions, and nobody has said which one is
    along the road. So [`speed`](../flowcount/analytics/speed.py#L54) adds up how far all vehicles have moved in

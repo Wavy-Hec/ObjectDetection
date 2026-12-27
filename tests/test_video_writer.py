@@ -31,8 +31,9 @@ def test_camera_outage_is_cut_out(writer):
 
 
 def test_computer_clock_is_set_back(writer):
-    for i in range(60):
-        writer.write(FRAME, i / FPS - (600 if i >= 30 else 0))
+    for start in (1000, 400):
+        for i in range(30):
+            writer.write(FRAME, start + i / FPS)
     writer.close()
     assert video_length(writer.path) == 60
 

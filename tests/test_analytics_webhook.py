@@ -12,10 +12,8 @@ import pytest
 from flowcount.analytics import AlertWebhook, Event
 
 URL = "https://example.com/hook?token=s3cret"
-DWELL, STALLED = (
-    Event(kind, 13, "truck", 303, 20.153, {"zone": "shoulder", "dwell_s": 10.0})
-    for kind in ("dwell", "stalled")
-)
+DWELL = Event("dwell", 13, "truck", 303, 20.153, {"zone": "shoulder", "dwell_s": 10.0})
+STALLED = Event("stalled", 13, "truck", 303, 20.153, {"zone": "shoulder", "dwell_s": 10.0})
 
 
 def messages(requests):
@@ -26,7 +24,7 @@ def messages(requests):
 def requests(monkeypatch):
     """Every request that would have been sent."""
     sent = []
-    monkeypatch.setattr(AlertWebhook, "_post", lambda self, request, timeout: sent.append(request))
+    monkeypatch.setattr(AlertWebhook, "_post", lambda self, request: sent.append(request))
     return sent
 
 
@@ -67,7 +65,7 @@ def test_only_alerts_and_their_end_are_sent(requests):
 def test_three_tries(monkeypatch, caplog):
     tried = []
 
-    def fail(self, request, timeout):
+    def fail(self, request):
         tried.append(request)
         raise urllib.error.URLError("no route to host")
 
@@ -84,7 +82,12 @@ def test_three_tries(monkeypatch, caplog):
 def test_slow_server(monkeypatch, caplog):
     """Neither write_events() nor close() waits for it."""
     busy, answer = threading.Event(), threading.Event()
-    monkeypatch.setattr(AlertWebhook, "_post", lambda *_: busy.set() or answer.wait(30))
+
+    def post_slowly(*_):
+        busy.set()
+        answer.wait(30)
+
+    monkeypatch.setattr(AlertWebhook, "_post", post_slowly)
     monkeypatch.setattr(AlertWebhook, "LAST_CHANCE_S", 0.2)
     webhook = AlertWebhook(URL)
     webhook.write_events([DWELL])
@@ -123,15 +126,19 @@ def test_password_in_the_address(requests):
     webhook.close()
     (request,) = requests
     assert request.full_url == "https://example.com:8080/hook"
-    assert base64.b64decode(request.get_header("Authorization").removeprefix("Basic ")) == (
-        b"me:s3 cret"
-    )
+    login = base64.b64encode(b"me:s3 cret").decode()
+    assert request.get_header("Authorization") == f"Basic {login}"
 
 
 def test_discard_does_not_wait(monkeypatch):
     """The dashboard calls it while it is counting."""
     answer, sent = threading.Event(), []
-    monkeypatch.setattr(AlertWebhook, "_post", lambda *_: answer.wait(30) and sent.append(1))
+
+    def post_slowly(self, request):
+        answer.wait(30)
+        sent.append(request)
+
+    monkeypatch.setattr(AlertWebhook, "_post", post_slowly)
     webhook = AlertWebhook(URL)
     webhook.write_events([DWELL, STALLED])
     webhook.discard()
@@ -149,8 +156,8 @@ class LocalSocket(socket.socket):
 class Server:
     """Answers HTTP requests at the other end of a pair of sockets, so that no port is opened."""
 
-    def __init__(self):
-        self.answer = "HTTP/1.1 200 OK"
+    def __init__(self, answer):
+        self.answer = answer
         self.requests = []
 
     def connect(self, *_, **__):
@@ -179,8 +186,7 @@ class Server:
     ],
 )
 def test_over_http(monkeypatch, caplog, answer, tries):
-    server = Server()
-    server.answer = answer
+    server = Server(answer)
     monkeypatch.setattr(socket, "create_connection", server.connect)
     monkeypatch.setattr(AlertWebhook, "PAUSES_S", (0, 0, 0))
     webhook = AlertWebhook("http://example.com/hook")

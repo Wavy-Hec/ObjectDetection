@@ -26,6 +26,7 @@ import json
 import math
 from collections import defaultdict
 from inspect import signature
+from itertools import pairwise
 from pathlib import Path
 
 import cv2
@@ -131,10 +132,10 @@ class SavedBoxes:
                 raise SystemExit(f"{folder} has no pictures")
             print(f"Looking for vehicles in {folder.name} with {model}")
             yolo = ObjectDetector(model, conf_threshold=confidence, target_classes=VEHICLES)
-            found = [
-                [(d.bbox, d.class_label, d.confidence) for d in yolo.detect(cv2.imread(str(path)))]
-                for path in pictures
-            ]
+            found = []
+            for path in pictures:
+                detections = yolo.detect(cv2.imread(str(path)))
+                found.append([(d.bbox, d.class_label, d.confidence) for d in detections])
             file.write_text(json.dumps(found))
         self.frames = json.loads(file.read_text())
 
@@ -166,7 +167,8 @@ def read_labels(folder: Path) -> tuple[list[dict], list]:
             if row["class"] == "ignored":
                 unlabeled.append(box)
             else:
-                paths[row["target_id"]][int(row["filename"][5:-4]) - 1] = middle(box)
+                frame = int(row["filename"].removeprefix("image").removesuffix(".jpg")) - 1
+                paths[row["target_id"]][frame] = middle(box)
     return list(paths.values()), unlabeled
 
 
@@ -174,15 +176,19 @@ def true_crossings(paths: list[dict], line) -> list[tuple]:
     """(frame, direction, path) for every labeled vehicle that crossed the line."""
     crossings = []
     for path in paths:
-        sides = [(frame, center, orient(*line, center)) for frame, center in sorted(path.items())]
-        sides = [side for side in sides if side[2] != 0]
-        if len(sides) < 2 or (sides[0][2] > 0) == (sides[-1][2] > 0):
+        places = []
+        for frame, center in sorted(path.items()):
+            orientation = orient(*line, center)
+            if orientation != 0:
+                side = "in" if orientation > 0 else "out"
+                places.append((frame, center, side))
+        if not places or places[0][2] == places[-1][2]:
             continue
         # It can change sides more than once if it waits on the line. The last time counts.
-        pairs = list(zip(sides, sides[1:], strict=False))
-        before, after = [p for p in pairs if (p[0][2] > 0) != (p[1][2] > 0)][-1]
-        if segments_intersect(before[1], after[1], *line):
-            crossings.append((after[0], "in" if after[2] > 0 else "out", path))
+        changes = [(a, b) for a, b in pairwise(places) if a[2] != b[2]]
+        (_, before, _), (frame, after, side) = changes[-1]
+        if segments_intersect(before, after, *line):
+            crossings.append((frame, side, path))
     return crossings
 
 
@@ -226,7 +232,8 @@ def count_like_ultralytics(
         numbers = [] if found.id is None else found.id.tolist()
         for number, box in zip(numbers, found.xyxy.tolist(), strict=False):
             here = middle(box)
-            before, last[number] = last.get(number), here
+            before = last.get(number)
+            last[number] = here
             for i, line in enumerate(lines):
                 if before and (i, number) not in done and segments_intersect(before, here, *line):
                     done.add((i, number))
@@ -242,19 +249,19 @@ def compare(truth: list[tuple], counted: list[tuple], unlabeled: list) -> tuple[
         for j, (when, way, place) in enumerate(counted):
             if way != direction or abs(frame - when) > MAX_FRAMES:
                 continue
-            nearest = min(path, key=lambda labeled, when=when: abs(labeled - when))
+            nearest = min(path, key=lambda labeled: abs(labeled - when))
             pixels = math.dist(path[nearest], place)
             if pixels <= MAX_PIXELS:
+                # The 4 isn't important: with 1 or 16 instead, the totals are the same.
                 apart[i, j] = abs(frame - when) + pixels / 4
     rows, columns = linear_sum_assignment(apart)
     found = {j for i, j in zip(rows, columns, strict=True) if apart[i, j] < NO_PAIR}
-    extra = [
-        (x, y)
-        for j, (_, _, (x, y)) in enumerate(counted)
-        if j not in found
-        and not any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in unlabeled)
-    ]
-    return len(truth) - len(found), len(extra)
+    extra = 0
+    for j, (_, _, (x, y)) in enumerate(counted):
+        is_unlabeled = any(x1 <= x <= x2 and y1 <= y <= y2 for x1, y1, x2, y2 in unlabeled)
+        if j not in found and not is_unlabeled:
+            extra += 1
+    return len(truth) - len(found), extra
 
 
 def main() -> None:
@@ -316,8 +323,10 @@ def main() -> None:
             yolo = SavedBoxes(folder, args.model, args.confidence or usual)
             if args.lines == "proposed":
                 lines = proposed_lines(yolo)
+            elif args.lines == "middle":
+                lines = level(270)
             else:
-                lines = LINES[name] if args.lines == "three" else level(270)
+                lines = LINES[name]
             counted = count(yolo, lines, args.detect_every, options)
         result = np.zeros(3, dtype=int)
         for line, crossings in zip(lines, counted, strict=True):

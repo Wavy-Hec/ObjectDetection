@@ -9,6 +9,7 @@ from flowcount.stabilizer import Stabilizer, SteadySource
 from flowcount.video_source import VideoFileSource
 
 STILL = np.eye(3)
+ROLLED = np.vstack([cv2.getRotationMatrix2D((640, 360), 2, 1.0), [0, 0, 1]])  # by 2 degrees
 
 
 def shift(x, y=0):
@@ -31,18 +32,10 @@ def difference(a, b):
     return np.abs(a[120:-120, 120:-120].astype(int) - b[120:-120, 120:-120]).mean()
 
 
-@pytest.mark.parametrize(
-    "camera",
-    [
-        shift(12, -5),
-        shift(70, 30),
-        cv2.getRotationMatrix2D((640, 360), 2, 1.0),  # it has rolled by 2 degrees
-    ],
-)
+@pytest.mark.parametrize("camera", [shift(12, -5), shift(70, 30), ROLLED])
 def test_picture_is_moved_back(scene, camera):
     steady = Stabilizer()
     steady.steady(scene)
-    camera = np.vstack([camera, [0, 0, 1]])[:3]
     moved = seen(scene, camera)
     assert difference(moved, scene) > 8
     assert difference(steady.steady(moved), scene) < 2.5

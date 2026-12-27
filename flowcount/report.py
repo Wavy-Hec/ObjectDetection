@@ -49,7 +49,7 @@ class Table:
     def __init__(self, source: str, day: date | None, minutes: int, is_video: bool):
         self.source, self.day, self.minutes, self.is_video = source, day, minutes, is_video
         self.title = source
-        self.runs: set[int] = set()  # those that counted something
+        self.runs: set[int] = set()  # those that have something in this table
         self.cells: dict[tuple[Row, Column], tuple[float, int]] = {}  # the sum, and of how many
 
     def add(self, seconds: float, column: Column, value: float) -> None:
@@ -78,6 +78,10 @@ class Table:
         """How long there was a picture. If that isn't known, the length of the row."""
         return self.total(row, MINUTES_SEEN) if MINUTES_SEEN in self.columns else self.minutes
 
+    def has_gap(self, start: int) -> bool:
+        """True if there was no picture for more than 3 seconds of a row."""
+        return self.minutes_seen(start) < self.minutes - 0.05
+
     def value(self, row: Row, column: Column) -> float | None:
         """What a cell shows: a total or, for speeds, an average. None if nobody knows it."""
         total, n = self.cells.get((row, column), (0, 0))
@@ -91,7 +95,8 @@ class Table:
         """The time of a row and its values, as they are shown."""
         texts = [row if isinstance(row, str) else self.clock(row)]
         for column in self.shown_columns():
-            value, digits = self.value(row, column), 1 if column == MINUTES_SEEN else 0
+            value = self.value(row, column)
+            digits = 1 if column == MINUTES_SEEN else 0
             texts.append("" if value is None else f"{value:,.{digits}f}")
         return texts
 
@@ -136,30 +141,32 @@ def in_order(columns: Iterable[Column]) -> list[Column]:
     return sorted(columns, key=lambda column: (KINDS.index(column[0]), column[1]))
 
 
-def read(database: Path, minutes: int, start: datetime | None = None) -> list[Table]:
+def read(database: Path, minutes: int, start: datetime | None) -> list[Table]:
     """The tables of all cameras and videos. ``start`` is the minute in which a video begins."""
     tables: dict[tuple[str, date | None], Table] = {}
 
-    def add(run: int, source: str, seconds: float, column: Column, value: float = 1) -> Table:
-        day, is_video = None, seconds < LONGEST_VIDEO_S
+    def add(run: int, source: str, seconds: float, column: Column, value: float = 1) -> None:
+        is_video = seconds < LONGEST_VIDEO_S
         if is_video:  # each run of a video gets a table of its own
             source = f"{source}, run {run}"
-            seconds += start.timestamp() if start else 0
-        if seconds > LONGEST_VIDEO_S:
-            day = datetime.fromtimestamp(seconds).date()
+            if start:
+                seconds += start.timestamp()
+        day = datetime.fromtimestamp(seconds).date() if seconds > LONGEST_VIDEO_S else None
         if (source, day) not in tables:
             tables[source, day] = Table(source, day, minutes, is_video)
+        tables[source, day].runs.add(run)
         tables[source, day].add(seconds, column, value)
-        return tables[source, day]
 
     with closing(sqlite3.connect(database)) as db:
         for _, run, source, seconds, kind, label, data in in_portions(db):
             event = json.loads(data)
             if kind == "line_cross":
-                line, label = f"{event['line']} {event['direction']}", TOGETHER.get(label, label)
-                for column in (("line", line), ("type", label), CROSSINGS):
-                    add(run, source, seconds, column)
-                add(run, source, seconds, ("line and type", f"{line} {label}")).runs.add(run)
+                line = f"{event['line']} {event['direction']}"
+                label = TOGETHER.get(label, label)
+                add(run, source, seconds, ("line", line))
+                add(run, source, seconds, ("type", label))
+                add(run, source, seconds, ("line and type", f"{line} {label}"))
+                add(run, source, seconds, CROSSINGS)
             elif "speed_kmh" in event:  # some vehicles leave a zone without a speed
                 add(run, source, seconds, ("speed", f"{event['zone']} km/h"), event["speed_kmh"])
         watched = []
@@ -177,8 +184,8 @@ def read(database: Path, minutes: int, start: datetime | None = None) -> list[Ta
         if not table.runs <= noted:
             # A run of a version before 0.9, which didn't note when there was a picture.
             table.cells = {key: cell for key, cell in table.cells.items() if key[1] != MINUTES_SEEN}
-    order = list(dict.fromkeys(table.source for table in tables.values()))
-    return sorted(tables.values(), key=lambda t: (order.index(t.source), t.day or date.min))
+    sources = [table.source for table in tables.values()]
+    return sorted(tables.values(), key=lambda t: (sources.index(t.source), t.day or date.min))
 
 
 def in_portions(db: sqlite3.Connection) -> Iterator[tuple]:
@@ -198,12 +205,19 @@ def in_portions(db: sqlite3.Connection) -> Iterator[tuple]:
 def as_text(table: Table) -> str:
     """For the terminal. Long column names are on two lines."""
     names = [name.rpartition(" ") for _, name in table.shown_columns()]
-    lines = [["", *(name[0] for name in names)], ["", *(name[2] for name in names)]]
-    lines += [*map(table.texts, table.starts), table.texts("total")]
-    widths = [max(map(len, column)) for column in zip(*lines, strict=True)]
-    text = ["  ".join(map(str.rjust, line, widths)) for line in lines]
-    day = [table.day_in_words()] if table.day else []
-    return "\n".join([table.title, *day, "", *text, "", table.about_busiest_hour()])
+    rows = [["", *(name[0] for name in names)], ["", *(name[2] for name in names)]]
+    rows += [table.texts(start) for start in table.starts]
+    rows.append(table.texts("total"))
+    widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
+    lines = [table.title]
+    if table.day:
+        lines.append(table.day_in_words())
+    lines.append("")
+    for row in rows:
+        texts = [text.rjust(width) for text, width in zip(row, widths, strict=True)]
+        lines.append("  ".join(texts))
+    lines += ["", table.about_busiest_hour()]
+    return "\n".join(lines)
 
 
 def as_html(table: Table) -> str:
@@ -211,18 +225,19 @@ def as_html(table: Table) -> str:
     columns = table.shown_columns()
 
     def cells(row: Row) -> str:
-        first, *others = table.texts(row)
-        rest = zip(columns, others, strict=True)
-        return f"<th>{first}</th>" + "".join(
-            f'<td class="{k}">{text}</td>' for (k, _), text in rest
-        )
+        time, *values = table.texts(row)
+        html = f"<th>{time}</th>"
+        for (kind, _), value in zip(columns, values, strict=True):
+            html += f'<td class="{kind}">{value}</td>'
+        return html
 
     head = "".join(f'<th class="{kind}">{escape(name)}</th>' for kind, name in columns)
-    busiest, most = table.busiest_hour(), max(table.crossings(table.starts)) or 1
+    busiest = table.busiest_hour()
+    most = max(table.crossings(table.starts)) or 1
     rows = ""
     for start in table.starts:
         look = "busiest " if start in busiest else ""
-        look += "missed" if table.minutes_seen(start) < table.minutes - 0.05 else ""
+        look += "missed" if table.has_gap(start) else ""
         bar = table.total(start, CROSSINGS) / most
         rows += f'<tr class="{look}" style="--bar: {bar:.3f}">{cells(start)}</tr>\n'
     return f"""<section>
@@ -254,7 +269,7 @@ def notes(table: Table) -> str:
         text.append("Speeds are averages of the vehicles that left the zone.")
     if "seen" not in kinds:
         text.append("It isn't known whether the camera was on all the time.")
-    elif any(table.minutes_seen(start) < table.minutes - 0.05 for start in table.starts):
+    elif any(table.has_gap(start) for start in table.starts):
         text.append("Where the minutes seen are red, there wasn't always a picture,")
         text.append("so vehicles are missing.")
     return " ".join(text)
@@ -268,8 +283,12 @@ def save_csv(path: Path, tables: list[Table]) -> None:
         writer.writerow(["source", "start", *(name for _, name in columns)])
         for table in tables:
             # What this camera has counted on other days is 0 here. The rest is empty.
-            own = {c for other in tables if other.source == table.source for c in other.columns}
-            own -= {MINUTES_SEEN} - set(table.columns)
+            own: set[Column] = set()
+            for other in tables:
+                if other.source == table.source:
+                    own.update(other.columns)
+            if MINUTES_SEEN not in table.columns:
+                own.discard(MINUTES_SEEN)
             for start in table.starts:
                 time = f"{table.day} {table.clock(start)}" if table.day else table.clock(start)
                 values = [table.value(start, c) if c in own else None for c in columns]
@@ -363,15 +382,16 @@ def choose(tables: list[Table], args: argparse.Namespace) -> list[Table]:
         tables = [table for table in tables if table.day == args.day.date()]
     if not tables:
         raise ValueError(f"nothing like that was counted in {args.database}")
-    videos = [table for table in tables if table.is_video]
-    for option, value, of in (("--title", args.title, tables), ("--start", args.start, videos)):
-        names = dict.fromkeys(table.source for table in of)
-        if value and len(names) > 1:
+    names = dict.fromkeys(table.source for table in tables)
+    videos = dict.fromkeys(table.source for table in tables if table.is_video)
+    for option, value, found in (("--title", args.title, names), ("--start", args.start, videos)):
+        if value and len(found) > 1:
             raise ValueError(
-                f"{option} is for one of these. Choose with --only: {'; '.join(names)}"
+                f"{option} is for one of these. Choose with --only: {'; '.join(found)}"
             )
-    for table in tables:
-        table.title = args.title or table.source
+    if args.title:
+        for table in tables:
+            table.title = args.title
     return tables
 
 

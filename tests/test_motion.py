@@ -5,8 +5,8 @@ import numpy as np
 from flowcount.motion import BoxMotion
 
 
-def box(x, y=100.0, w=80.0, h=60.0):
-    return [x - w / 2, y - h / 2, x + w / 2, y + h / 2]
+def box(x, w=80, h=60):
+    return [x - w / 2, 100 - h / 2, x + w / 2, 100 + h / 2]
 
 
 def test_steady_speed():

@@ -8,7 +8,6 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
-from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -78,8 +77,8 @@ def play(engine):
         engine.tick()
 
 
-def wait_for(engine, status, seconds=10.0):
-    deadline = time.monotonic() + seconds
+def wait_for(engine, status):
+    deadline = time.monotonic() + 10
     while engine.stats()["status"] != status:
         assert time.monotonic() < deadline, f"never became {status!r}: {engine.stats()}"
         time.sleep(0.02)
@@ -87,9 +86,6 @@ def wait_for(engine, status, seconds=10.0):
 
 def broken(*_):
     raise RuntimeError("out of memory")
-
-
-# The sample clip
 
 
 def test_all_numbers_agree():
@@ -122,9 +118,6 @@ def test_sample_starts_again(road_video, blob_detector, monkeypatch):
     assert rewound
 
 
-# A video
-
-
 def test_video_is_counted_once(dashboard, tmp_path, monkeypatch):
     monkeypatch.setattr(engine_module, "SAMPLE_PAUSE_S", 0)
     engine = dashboard("--export-csv out/web.csv")
@@ -151,17 +144,8 @@ def test_last_frame_and_open_visits_are_saved(dashboard, tmp_path):
     assert (tmp_path / "web.csv").read_text().count("\n50,") == 2  # both cars, in the last frame
 
 
-def test_average_speed_at_the_end(dashboard, tmp_path):
-    """Vehicles that are still in the zone when the video ends get a speed, too."""
-    zone = ZoneSpec("road", CORNERS, length=50)
-    Layout((320, 240), zones=[zone]).save(tmp_path / "road.layout.yaml")
-    engine = dashboard()
-    play(engine)
-    (sign,), (zone, *_) = engine.stats()["zones"], engine.analytics.analyzers
-    assert zone.average_speed is not None and sign["average_kmh"] == zone.average_speed
-
-
-def test_average_speeds_of_several_zones(dashboard):
+def test_average_speeds_at_the_end(dashboard):
+    """Vehicles that are still in a zone when the video ends get a speed, too."""
     zones = [
         ZoneSpec("a", CORNERS, length=50),
         ZoneSpec("b", CORNERS, length=100),
@@ -174,13 +158,13 @@ def test_average_speeds_of_several_zones(dashboard):
     assert b == pytest.approx(2 * a, abs=1) and c is None
 
 
-def test_new_layout_and_then_no_numbers(dashboard, blob_detector, monkeypatch):
+def test_new_layout_and_then_no_numbers(dashboard, blob_detector):
     """YOLO fails on every frame of the second run."""
     Layout((320, 240), zones=[ZoneSpec("old", CORNERS)]).save("road.layout.yaml")
     engine = dashboard()
     play(engine)
     engine.change_layout(Layout((320, 240), zones=[ZoneSpec("new", CORNERS)]))
-    monkeypatch.setattr(blob_detector, "detect", broken)
+    blob_detector.detect = broken
     for _ in range(50):
         with pytest.raises(RuntimeError):
             engine.tick()
@@ -188,9 +172,9 @@ def test_new_layout_and_then_no_numbers(dashboard, blob_detector, monkeypatch):
     assert "out of memory" in engine.stats()["error"]
 
 
-def test_no_numbers_at_all(dashboard, blob_detector, monkeypatch):
+def test_no_numbers_at_all(dashboard, blob_detector):
     engine = dashboard()
-    monkeypatch.setattr(blob_detector, "detect", broken)
+    blob_detector.detect = broken
     for _ in range(50):
         with pytest.raises(RuntimeError):
             engine.tick()
@@ -227,11 +211,8 @@ def test_input_video_is_not_overwritten(dashboard, road_video):
         dashboard("--export-csv a.db --export-db a.db")
 
 
-# Changing the lines and zones
-
-
-@pytest.mark.parametrize("frames_seen", [10, 1000])  # still playing, and already ended
-def test_new_layout_counts_a_video_again(dashboard, tmp_path, frames_seen):
+@pytest.mark.parametrize(("frames_seen", "runs"), [(10, 1), (1000, 2)])  # still playing, and ended
+def test_new_layout_counts_a_video_again(dashboard, tmp_path, frames_seen, runs):
     engine = dashboard("--export-csv web.csv --export-db web.db")
     tick(engine, frames_seen)
     engine.change_layout(EXIT)
@@ -247,8 +228,7 @@ def test_new_layout_counts_a_video_again(dashboard, tmp_path, frames_seen):
 
     per_run = "SELECT count(kind) FROM runs LEFT JOIN events USING (run_id) GROUP BY run_id"
     with closing(sqlite3.connect(tmp_path / "web.db")) as db:
-        runs = db.execute(per_run).fetchall()
-    assert runs == ([(2,)] if frames_seen == 10 else [(2,), (2,)])  # no half-finished runs
+        assert db.execute(per_run).fetchall() == [(2,)] * runs  # no half-finished runs
 
 
 def test_layout_changed_before_the_first_frame(dashboard):
@@ -287,7 +267,7 @@ def test_moved_zone_ends_its_visits(camera, tmp_path):
     camera.open_exporters = lambda: [SQLiteExporter(tmp_path / "web.db")]
     camera.layout = Layout((320, 240), zones=[ZoneSpec("bay", CORNERS)])
     parked = Detection([100, 100, 160, 140], "truck", 0.9)
-    camera.detector = SimpleNamespace(detect=lambda frame: [parked])
+    camera.detector.detect = lambda frame: [parked]
     tick(camera, 50)
     camera.change_layout(Layout((320, 240), zones=[ZoneSpec("bay", (*CORNERS[:3], (5, 240)))]))
     tick(camera)
@@ -313,13 +293,10 @@ def test_layout_of_another_size(dashboard):
     assert dashboard().layout.lines[0].points == ((0, 120), (320, 120))
 
 
-# A camera
-
-
 def test_dwell_alert(camera):
     camera.layout = Layout((320, 240), zones=[ZoneSpec("bay", CORNERS, dwell=2)])
     in_view = [Detection([100, 100, 160, 140], "truck", 0.9)]
-    camera.detector = SimpleNamespace(detect=lambda frame: list(in_view))
+    camera.detector.detect = lambda frame: list(in_view)
     tick(camera, 60)  # 2.4 seconds
     stats = camera.stats()
     (zone,) = stats["zones"]
@@ -392,9 +369,6 @@ def test_stopping_while_the_files_are_closed(camera, monkeypatch):
     wait_for(camera, "ok")
     camera.stop()
     assert closed_by == ["counting"]  # once, and stop() has waited for it
-
-
-# Errors
 
 
 def test_model_that_cannot_be_loaded(dashboard, tmp_path, blob_detector):

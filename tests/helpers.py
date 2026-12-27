@@ -1,4 +1,4 @@
-"""Functions that the tests share."""
+"""What several tests use."""
 
 import cv2
 
@@ -22,6 +22,16 @@ def watch(analyzer, frames, fps=10, first=0):
 
 def kinds(events):
     return [event.kind for event in events]
+
+
+class FakeCanvas:
+    """Keeps the text that a zone writes on the video."""
+
+    def zone(self, polygon, text, alert):
+        self.text = text
+
+    def things(self, boxes):
+        pass
 
 
 def video_length(path):

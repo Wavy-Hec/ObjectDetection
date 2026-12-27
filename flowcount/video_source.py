@@ -107,7 +107,7 @@ class CameraSource(VideoSource):
 
 
 class WebcamSource(CameraSource):
-    def __init__(self, index: int = 0, width: int = 1280, height: int = 720, fps: float = 30):
+    def __init__(self, index: int, width: int, height: int, fps: float):
         """The camera may use another size or frame rate, if it doesn't have these."""
         self.index = index
         self.wanted = {
@@ -146,7 +146,6 @@ class StreamSource(CameraSource):
         cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG, limits)
         if not cap.isOpened():
             raise VideoSourceError(f"cannot open {self.name}: check the address and the camera")
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         return cap
 
     def _next(self) -> np.ndarray | None:
@@ -177,11 +176,10 @@ class HlsSource(StreamSource):
     # If it is later than this, or if this much video is missing, it goes on from there instead.
     OUT_OF_STEP_S = 3.0
 
-    _time_in_stream = 0.0  # of the last frame
-    _due = _shown = -math.inf  # when that frame should have been handed out, and when it was
-
     def __init__(self, url: str):
         self._recent: deque[int] = deque(maxlen=self.REMEMBERED)  # checksums of the last frames
+        self._time_in_stream = 0.0  # of the last frame
+        self._due = self._shown = -math.inf  # when it should have been handed out, and when it was
         super().__init__(url)
 
     def _open(self) -> cv2.VideoCapture:
@@ -192,7 +190,8 @@ class HlsSource(StreamSource):
         frame = super()._next()
         repeats = len(self._recent) if self._is_new_connection else 0  # there can't be more
         while repeats and frame is not None and _checksum(frame) in self._recent:
-            frame, repeats = super()._next(), repeats - 1
+            frame = super()._next()
+            repeats -= 1
         if frame is not None:
             self._is_new_connection = False
             self._recent.append(_checksum(frame))
@@ -213,7 +212,8 @@ class HlsSource(StreamSource):
         self._time_in_stream = time_in_stream
         self._due += step
         if not 0 <= step <= self.OUT_OF_STEP_S or now - self._due > self.OUT_OF_STEP_S:
-            step, self._due, self._shown = 0.0, now, now
+            self._due = self._shown = now
+            return
         self._shown = max(now, self._due, self._shown + step / self.CATCH_UP_SPEED)
         time.sleep(self._shown - now)
 
@@ -310,8 +310,8 @@ class LatestFrameGrabber(VideoSource):
     def _grab(self) -> None:
         wait = CameraSource.FIRST_WAIT_S
         while not self._stopped:
-            ok, frame = self._source.read()
-            if not ok or frame is None:
+            _, frame = self._source.read()
+            if frame is None:
                 time.sleep(wait)
                 wait = min(wait * 2, self.LONGEST_WAIT_S)
                 continue
@@ -326,9 +326,7 @@ class LatestFrameGrabber(VideoSource):
     def read(self) -> tuple[bool, np.ndarray | None]:
         """Wait for a frame newer than the last one returned."""
         with self._changed:
-            self._changed.wait_for(
-                lambda: self._newest is not None or self._stopped, self._read_timeout
-            )
+            self._changed.wait_for(lambda: self._newest is not None, self._read_timeout)
             if self._newest is None:
                 return False, None
             frame, self.timestamp = self._newest
@@ -337,8 +335,6 @@ class LatestFrameGrabber(VideoSource):
 
     def release(self) -> None:
         self._stopped = True
-        with self._changed:
-            self._changed.notify_all()
         self._thread.join(timeout=2.0)
 
 
@@ -376,9 +372,9 @@ def _fps(cap: cv2.VideoCapture, name: str, usual: float) -> float:
     """The frame rate, with its decimals: at 29 instead of 29.97, saved video plays 3% slower."""
     fps = cap.get(cv2.CAP_PROP_FPS)
     if 0 < fps < 1000:  # 1000 means that the file has its times in milliseconds
-        return float(fps)
+        return fps
     logger.warning("%s doesn't say its frame rate; assuming %.4g", name, usual)
-    return float(usual)
+    return usual
 
 
 def _checksum(frame: np.ndarray) -> int:

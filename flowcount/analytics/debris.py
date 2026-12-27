@@ -77,7 +77,7 @@ class RoadWatch:
         self._part = np.s_[self._top : bottom, self._left : right]
         inside = np.zeros((bottom - self._top, right - self._left), np.uint8)
         corners = (polygon - [self._left, self._top]).round().astype(np.int32)
-        self._inside = np.asarray(cv2.fillPoly(inside, [corners], 1)) > 0
+        self._inside = cv2.fillPoly(inside, [corners], 1) > 0
 
         self._frames: deque[np.ndarray] = deque(maxlen=FRAMES)
         self._new_frames = 0
@@ -142,7 +142,7 @@ class RoadWatch:
         small = cv2.resize(frame, None, fx=shrink, fy=shrink, interpolation=cv2.INTER_AREA)
         part = small[self._part].copy()
         if self._roads:
-            corner = [self._left, self._top] * 2
+            corner = [self._left, self._top, self._left, self._top]
             for track in tracks:
                 x1, y1, x2, y2 = (np.array(track.bbox) * shrink - corner).round().astype(int)
                 hidden = np.s_[max(0, y1) : max(0, y2), max(0, x1) : max(0, x2)]
@@ -166,10 +166,10 @@ def find_changes(
         largest: Leave out changes with more pixels than this.
     """
     change = cv2.absdiff(after, before).max(axis=2)
-    changed = np.where(change > CHANGED, 1, 0).astype(np.uint8)
+    changed: np.ndarray = (change > CHANGED).astype(np.uint8)
     square = np.ones((SMALLEST, SMALLEST), np.uint8)
-    changed = np.asarray(cv2.morphologyEx(changed, cv2.MORPH_CLOSE, square))  # fill small gaps
-    changed = np.asarray(cv2.morphologyEx(changed, cv2.MORPH_OPEN, square))  # drop small spots
+    changed = cv2.morphologyEx(changed, cv2.MORPH_CLOSE, square)  # fill small gaps
+    changed = cv2.morphologyEx(changed, cv2.MORPH_OPEN, square)  # drop small spots
     _, places, sizes, _ = cv2.connectedComponentsWithStats(changed)
 
     found = []
@@ -188,9 +188,10 @@ def find_changes(
 
 def outline(picture: np.ndarray, place: np.ndarray) -> float:
     """How sharply the color changes along the edge of a place."""
-    across, down = (np.asarray(cv2.Sobel(picture, cv2.CV_32F, *way)) for way in ((1, 0), (0, 1)))
+    across = cv2.Sobel(picture, cv2.CV_32F, 1, 0)
+    down = cv2.Sobel(picture, cv2.CV_32F, 0, 1)
     sharpness = np.hypot(across, down).max(axis=2)
     around = np.ones((3, 3), np.uint8)
     mask = place.astype(np.uint8)
-    edge = np.asarray(cv2.dilate(mask, around)) > np.asarray(cv2.erode(mask, around))
+    edge = cv2.dilate(mask, around) > cv2.erode(mask, around)
     return float(sharpness[edge].mean())

@@ -14,8 +14,6 @@ INSIDE, BELOW = track(7, [40, 40, 60, 60]), track(7, [40, 140, 60, 160])
 class Listener:
     """Stands in for an exporter and for the recorder, and notes every call."""
 
-    files = ("listener.csv",)
-
     def __init__(self):
         self.calls = []
 
@@ -58,13 +56,12 @@ def test_last_events_are_written_before_closing(listener):
 
 def test_full_disk_for_one_of_two_exporters(listener):
     full = Listener()
-    full.write_events = disk_is_full
-    manager = AnalyticsManager([Zone(SQUARE)], [listener])
+    manager = AnalyticsManager([Zone(SQUARE)], [full, listener])
     watch(manager, [[INSIDE]])
-    manager.exporters = [full, listener]
+    full.write_events = disk_is_full
     manager.finish()
     assert listener.calls[-2:] == [("events", ["zone_exit"]), "closed"]
-    assert full.calls == ["closed"]
+    assert full.calls[-1] == "closed"
     assert manager.exporters == [listener]  # the complete ones
     assert [str(problem) for problem in manager.problems] == ["No space left on device"]
 

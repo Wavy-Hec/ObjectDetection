@@ -115,13 +115,12 @@ class Visit:
         So the place where it stood is remembered for some seconds. If the vehicle is there
         again, it never left.
         """
-        for number, standstill in enumerate(self.standstills, start=1):
-            if share_inside(box, standstill.box) >= SAME_PLACE:
-                standstill.until = now
-                del self.standstills[number:]
-                break
-        else:
+        known = next((s for s in self.standstills if share_inside(box, s.box) >= SAME_PLACE), None)
+        if known is None:
             self.standstills.append(Standstill(box, now, now))
+        else:
+            known.until = now
+            del self.standstills[self.standstills.index(known) + 1 :]
         self.standstills = [
             standstill
             for standstill in self.standstills

@@ -13,7 +13,7 @@ EXPORTED = ["yolo11n.onnx", "yolo11n.engine", "yolo11n_openvino_model"]
 
 
 class Numbers:
-    """Has the methods of a tensor that the detector uses."""
+    """Masks, with the methods of a tensor that the detector uses."""
 
     def __init__(self, rows):
         self.rows = np.array(rows, dtype=np.float32)
@@ -37,7 +37,6 @@ def yolo(monkeypatch):
         boxes=[[10, 10, 90, 70, 0.8, 2]],
         masks=None,
         names={0: "person", 2: "car", 7: "truck"},
-        exported_size=640,  # for a model that isn't a .pt file
         error=None,  # raised when an exported model is opened
     )
 
@@ -47,13 +46,8 @@ def yolo(monkeypatch):
                 raise FileNotFoundError(2, "No such file or directory", name)
             fake.name = name
             self.model = object() if name.endswith(".pt") else name
-            self.predictor = SimpleNamespace(imgsz=[384, fake.exported_size])
-
-        @property
-        def names(self):
-            if fake.error:
-                raise fake.error
-            return fake.names
+            self.names = fake.names
+            self.predictor = SimpleNamespace(imgsz=[384, 640])  # for a model that isn't a .pt file
 
         def to(self, device):
             if isinstance(self.model, str):
@@ -62,14 +56,14 @@ def yolo(monkeypatch):
 
         def set_classes(self, prompts):
             fake.prompts = prompts
-            fake.names = dict(enumerate(prompts))
+            self.names = dict(enumerate(prompts))
 
         def __call__(self, frame, **options):
             if fake.error:
                 raise fake.error
             fake.calls.append(options)
-            boxes = SimpleNamespace(data=Numbers(fake.boxes))
-            return [SimpleNamespace(boxes=boxes, masks=fake.masks, names=fake.names)]
+            boxes = SimpleNamespace(data=np.array(fake.boxes, np.float32))
+            return [SimpleNamespace(boxes=boxes, masks=fake.masks, names=self.names)]
 
     cuda = SimpleNamespace(is_available=lambda: fake.gpu)
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
@@ -77,9 +71,6 @@ def yolo(monkeypatch):
     settings = SimpleNamespace(DEFAULT_CFG_DICT=fake.settings)
     monkeypatch.setitem(sys.modules, "ultralytics.cfg", settings)
     return fake
-
-
-# Results
 
 
 def test_detection(yolo):
@@ -114,9 +105,6 @@ def test_keep_most_confident():
     car = Detection([200, 200, 260, 260], "car", 0.5)
     assert keep_most_confident([badge, car, person]) == [person, car]
     assert keep_most_confident([]) == []
-
-
-# Settings
 
 
 def test_settings_reach_yolo(yolo):
@@ -178,9 +166,6 @@ def test_warning_about_large_models(yolo, caplog, name, slow):
     assert ("will be slow" in caplog.text) == slow
 
 
-# YOLO-World
-
-
 def test_yolo_world(yolo):
     yolo.boxes = [[10, 10, 90, 70, 0.8, 1], [12, 11, 91, 72, 0.5, 0]]  # one object, two names
     (found,) = ObjectDetector(target_classes={"pen", "forklift"}).detect(FRAME)
@@ -201,9 +186,6 @@ def test_folder_named_world():
     detector = ObjectDetector("/home/me/hello-world/yolo11n.pt")
     assert not detector.is_world_model
     assert detector.conf_threshold == 0.20
-
-
-# Your own models
 
 
 def test_classes_of_your_own_model(yolo):
@@ -231,12 +213,9 @@ def test_strict_classes(yolo, names, strict, classes):
 
 def test_class_the_model_does_not_know(yolo):
     yolo.names = {0: "vehicle", 1: "cyclist"}
-    detector = ObjectDetector("mytraffic.pt", target_classes={"tram"})
-    with pytest.raises(ValueError, match="mytraffic.pt doesn't know tram. It knows cyclist, veh"):
+    detector = ObjectDetector("best.pt", target_classes={"tram"})
+    with pytest.raises(ValueError, match="best.pt doesn't know tram. It knows cyclist, vehicle"):
         detector.load()
-
-
-# Exported models
 
 
 @pytest.mark.parametrize("name", [*EXPORTED, "models/yolo11n_openvino_model/", "yolo11s-seg.onnx"])
@@ -271,9 +250,6 @@ def test_image_size_of_an_exported_model(yolo, caplog, asked, warned):
 )
 def test_segmentation_with_an_exported_model(name, used):
     assert ObjectDetector(name, use_segmentation=True).model_name == used
-
-
-# Errors
 
 
 @pytest.mark.parametrize("name", ["missing.pt", "missing.onnx"])

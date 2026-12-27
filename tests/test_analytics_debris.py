@@ -33,11 +33,10 @@ def with_box(road, box=BOX, color=(40, 40, 200)):
 
 def show(zone, picture, start, stop, tracks=()):
     """One frame a second. Returns the events."""
-    return [
-        event
-        for second in range(start, stop)
-        for event in zone.update(FrameContext(list(tracks), second, float(second), picture))
-    ]
+    events = []
+    for second in range(start, stop):
+        events += zone.update(FrameContext(tracks, second, second, picture))
+    return events
 
 
 def test_box_on_the_road(zone, road):
@@ -54,7 +53,8 @@ def test_box_on_the_road(zone, road):
 
 
 def test_box_in_a_large_video(road):
-    empty, picture = (p.repeat(4, axis=0).repeat(4, axis=1) for p in (road, with_box(road)))
+    empty = road.repeat(4, axis=0).repeat(4, axis=1)
+    picture = with_box(road).repeat(4, axis=0).repeat(4, axis=1)
     zone = Zone([(400, 200), (1000, 200), (1000, 600), (400, 600)], "road", debris_alert_s=15)
     show(zone, empty, 0, 60)
     (found,) = show(zone, picture, 60, 90)
@@ -128,16 +128,18 @@ def test_vehicles_drive_over_it(zone, road):
     assert kinds(events).count("debris") == 1
 
 
-@pytest.mark.parametrize("how", ["switched off", "removed"])
-def test_nobody_watches_any_more(zone, road, how):
+def test_alert_is_switched_off(zone, road):
     show(zone, road, 0, 60)
     show(zone, with_box(road), 60, 120)
-    if how == "removed":
-        assert kinds(zone.remove()) == ["debris_clear"]
-    else:
-        zone.debris_alert_s = None
-        assert kinds(show(zone, with_box(road), 120, 121)) == ["debris_clear"]
-        assert zone.alert is None
+    zone.debris_alert_s = None
+    assert kinds(show(zone, with_box(road), 120, 121)) == ["debris_clear"]
+    assert zone.alert is None
+
+
+def test_zone_is_removed(zone, road):
+    show(zone, road, 0, 60)
+    show(zone, with_box(road), 60, 120)
+    assert kinds(zone.remove()) == ["debris_clear"]
 
 
 def test_video_changes_its_size(zone, road):

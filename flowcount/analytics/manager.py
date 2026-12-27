@@ -16,8 +16,6 @@ logger = logging.getLogger(__name__)
 
 
 class AnalyticsManager:
-    """Holds the counters, the exporters and the clip recorder for the Pipeline."""
-
     def __init__(
         self,
         analyzers: Sequence[Analyzer] = (),
@@ -31,7 +29,9 @@ class AnalyticsManager:
 
     def update(self, ctx: FrameContext) -> list[Event]:
         """Count this frame, export it, and return what happened in it."""
-        events = [event for analyzer in self.analyzers for event in analyzer.update(ctx)]
+        events = []
+        for analyzer in self.analyzers:
+            events += analyzer.update(ctx)
         self._log(events)
         for exporter in self.exporters:
             exporter.write_tracks(ctx)
@@ -59,7 +59,9 @@ class AnalyticsManager:
         """Use these analyzers from now on, and end what was going on in the others."""
         gone = [analyzer for analyzer in self.analyzers if analyzer not in analyzers]
         self.analyzers = list(analyzers)
-        events = [event for analyzer in gone for event in analyzer.remove()]
+        events = []
+        for analyzer in gone:
+            events += analyzer.remove()
         self._log(events)
         for exporter in self.exporters:
             exporter.write_events(events)
@@ -71,7 +73,9 @@ class AnalyticsManager:
         If one file can't be finished, the others still are. ``problems`` then says what went
         wrong, and ``exporters`` keeps only those whose files are complete.
         """
-        events = [event for analyzer in self.analyzers for event in analyzer.finish()]
+        events = []
+        for analyzer in self.analyzers:
+            events += analyzer.finish()
         self._log(events)
         complete = []
         for exporter in self.exporters:

@@ -1,5 +1,6 @@
 """Counting vehicles that cross a line."""
 
+import numpy as np
 import pytest
 from helpers import kinds, track, watch
 
@@ -96,7 +97,7 @@ def test_truck_drives_in_and_out_again():
     """On its way back, its box still reaches over the line when it leaves the frame."""
     counter = LineCrossingCounter((0, 400), (1280, 400))
     near, far = [350, 250, 930, 720], [600, 300, 680, 390]
-    way = [[a + (b - a) * i / 10 for a, b in zip(near, far, strict=True)] for i in range(11)]
+    way = np.linspace(near, far, 11).tolist()
     watch(counter, [[track(1, box, "truck")] for box in way + way[::-1]])
     assert totals(counter) == (1, 1)
 

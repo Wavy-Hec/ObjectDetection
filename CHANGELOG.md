@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.1 - 2026-12-27
+
+FlowCount counts the same as before. The code is easier to read.
+
+### Fixed
+
+- The `flowcount` command didn't scale lines and zones that were drawn in the dashboard when the video had
+  another size, for example before a camera was set to a higher resolution. So they were in the wrong place.
+- If a camera was counted with version 0.8 and with 0.9 on one day, the traffic report could show too few
+  minutes seen for that day. Now it leaves them out, because version 0.8 didn't record them.
+
+### Changed
+
+- About 60 places in the code are written in a simpler way: one step per line, no checks for cases that can't
+  happen, and no needless comments.
+- In your own Python code, `Pipeline(detect_every=0)` is an error now. Before, it meant 1.
+
 ## 0.9.0 - 2026-12-27
 
 ### New

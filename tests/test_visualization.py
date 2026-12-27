@@ -1,10 +1,13 @@
 """Drawing boxes, labels, lines and zones on a frame."""
 
+from itertools import combinations
+
 import cv2
 import numpy as np
 import pytest
 from helpers import track
 
+from flowcount.boxes import shared_area
 from flowcount.detector import Detection
 from flowcount.visualization import BLUE, INK, RED, WHITE, YELLOW, Canvas, inward_angle
 
@@ -151,7 +154,8 @@ def test_direction_of_an_arrow(angle):
     canvas.label((angle,), [(100, 100)], size=60)
     x, y, w, h = where(canvas, WHITE)
     white = (canvas.frame[y : y + h, x : x + w] > 200).all(axis=2).sum(axis=1)  # in each row
-    assert white[2] < white[-3] if angle == 0 else white[2] > white[-3]
+    points_up = white[2] < white[-3]
+    assert points_up == (angle == 0)
 
 
 @pytest.mark.parametrize(
@@ -197,10 +201,8 @@ def test_labels_do_not_overlap():
     canvas.count_line((590, 190), (800, 400), "eastbound", 12, 0)
     canvas.write_labels()
     draw_vehicles(canvas, [track(1, (300, 205, 420, 300)), track(2, (560, 210, 660, 300))])
-    boxes = canvas._labels
-    for i, a in enumerate(boxes):
-        for b in boxes[i + 1 :]:
-            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1]
+    for a, b in combinations(canvas._labels, 2):
+        assert shared_area(a, b) == 0
 
 
 def test_objects_outside_the_picture():
