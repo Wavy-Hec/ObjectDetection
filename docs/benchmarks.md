@@ -157,15 +157,26 @@ even more on SR-57 (205). Making the picture brighter didn't help.
 
 On the morning of December 27, 2026, every car on SR-57 had a shadow as long as itself. YOLO often drew two
 boxes for one car, one without the shadow and one with it. FlowCount has a
-[rule](DESIGN.md#following-vehicles) for that. Here the same boxes were counted with and without it:
+[rule](DESIGN.md#following-vehicles) for that. This compares the counts with and without it. Both used the same
+boxes, which an earlier version had saved while it was counting:
 
 | SR-57, northbound | By eye | With the rule | Without it |
 |---|---|---|---|
 | 75 seconds from 9:52 | 101 | 103 | 112 |
-| 57 minutes from 9:04 | not counted | 3,173 | 3,618 |
+| 56 minutes from 9:04 | not counted | 3,173 | 3,618 (14% more) |
 
 In the 75 seconds, no vehicle was missed, and two were counted twice. In the other direction, few cars had
-two boxes, and the counts are nearly the same: 4,014 and 4,030 in 57 minutes.
+two boxes, and the counts are nearly the same: 4,014 and 4,030 in 56 minutes.
+
+The rule also has a cost. A car has only one number now, and YOLO's box can jump between the car and the car
+with its shadow. The tracker takes that for movement, and can lose the car just before the line. If YOLO runs on
+every frame, this is rare:
+
+| Both directions, 56 minutes | Double counts that the rule removes | Vehicles that are missed because of it |
+|---|---|---|
+| YOLO on every frame | 455 | 7 |
+| on every 2nd frame | 245 | 25 |
+| on every 3rd frame | 150 | 38 |
 
 ### What each rule is worth
 
@@ -182,7 +193,9 @@ This is the measurement [on labeled traffic](#on-labeled-traffic) with one rule 
 | `origin`: the line goes back to where a vehicle was first detected | 209 | 17 | 361 | 36 |
 | `grow`: a new vehicle's box is made larger for the second match | 188 | 23 | 316 | 44 |
 
-The first three keep vehicles from being counted twice, and cost almost nothing. The last two matter
+The first three keep vehicles from being counted twice, and cost almost nothing. `double-boxes` has two parts.
+The one for [cars with a long shadow](#with-a-low-sun) hardly matters here: without it, 25 are extra, and 47 on
+every 3rd frame. The last two matter
 most when YOLO doesn't run on every frame. The rules for bicycles and motorcycles can't be measured
 here, because the dataset has none.
 
@@ -196,21 +209,22 @@ and 264.
 |---|---|---|
 | `LINE_MARGIN`, 0.1 | 0.05: 208 and 264 | 0.2: 225 and 276 |
 | `DOUBLE_BOX_IOU`, 0.7 | 0.6: 209 and 264 | 0.8: 209 and 264 |
+| `SECOND_BOX_IOU`, 0.3 | 0.2: 208 and 264 | 0.4: 209 and 265 |
 | `SAME_VEHICLE`, 0.8 | 0.7: 209 and 264 | 0.9: 209 and 265 |
 | `NEWBORN_GROW`, 0.3 | 0.15: 209 and 267 | 0.6: 208 and 258 |
 | `DETECTION_ERROR`, 0.03 | 0.015: 213 and 278 | 0.06: 206 and 266 |
 | `SPEED_CHANGE`, 0.02 | 0.01: 207 and 266 | 0.04: 213 and 278 |
 | `UNKNOWN_SPEED`, 0.5 | 0.25: 208 and 264 | 1: 209 and 264 |
-| `iou_threshold`, 0.3 | 0.15: 195 and 251 | 0.6: 240 and 364 |
+| `iou_threshold`, 0.3 | 0.15: 197 and 250 | 0.6: 240 and 362 |
 | `track_high_thresh`, 0.35 | 0.25: 192 and 255 | 0.5: 242 and 312 |
 
-The exact values of the first seven hardly matter: the total rises by at most 16. The last two matter
+The exact values of the first eight hardly matter: the total rises by at most 16. The last two matter
 more, and are settings in [config.yaml](../config.yaml). An overlap of 0.3 and three detections
 (`min_hits`) are also the defaults of [SORT](https://github.com/abewley/sort).
 
-Some changes make fewer mistakes than the 209: an `iou_threshold` of 0.15 (195), a `track_high_thresh` of
+Some changes make fewer mistakes than the 209: an `iou_threshold` of 0.15 (197), a `track_high_thresh` of
 0.25 (192), and both limits of ByteTrack (186). But on the seven recordings that were used while the
-counting was written, they make 85, 83 and 87 mistakes instead of 86. Only the four for checking get
+counting was written, they make 87, 83 and 87 mistakes instead of 86. Only the four for checking get
 clearly better. To choose the settings by those would be tuning on the test data.
 
 ### Proposed lines

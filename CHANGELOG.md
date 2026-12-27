@@ -16,9 +16,9 @@
 ### Fixed
 
 - When the sun is low, a car could be counted twice, because YOLO drew one box around it and another one
-  around the car and its shadow. On a highway in the morning, this made the count for one direction
-  [14% too high](docs/benchmarks.md#with-a-low-sun). In the dark, some of the cars that were counted twice
-  because of their taillights now count once, too.
+  around the car and its shadow. On a highway in the morning, this added
+  [14%](docs/benchmarks.md#with-a-low-sun) to the count for one direction. In the dark, some of the cars that
+  were counted twice because of their taillights now count once, too.
 
 ### Changed
 

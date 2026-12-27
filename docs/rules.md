@@ -43,15 +43,18 @@ So near and far vehicles are treated the same, and so are small and large videos
   walking past.
 - As soon as YOLO sees a bicycle or motorcycle under a person, the frames in which it saw only
   a person no longer count for the type.
-- A box doesn't start a new vehicle if it could also belong to one that already has a box in this
-  frame. That is the case if the two overlap by at least `iou_threshold` and one lies inside the other
-  (`SAME_VEHICLE`). This is for cars, trucks and buses, and for bicycles and motorcycles.
+- A box doesn't start a new vehicle if it seems to be a second box on one that already has a box in
+  this frame. That is the case if the two overlap by at least `SECOND_BOX_IOU` and one lies inside the
+  other (`SAME_VEHICLE`).
+- Both rules about two boxes on one vehicle, this one and `DOUBLE_BOX_IOU`, are for the types in
+  `lookalikes` (cars, trucks and buses) and for bicycles and motorcycles.
 - A vehicle is counted under the type it has when it crosses the line. The type can still
   change after that.
 
 | Name | Value | What it does |
 |---|---|---|
-| `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. So are two boxes of bicycles or motorcycles |
+| `DOUBLE_BOX_IOU` | 0.7 | Two boxes that overlap more than this are one vehicle. The one with the higher confidence is used |
+| `SECOND_BOX_IOU` | 0.3 | If one of the two lies inside the other, this much overlap is enough to keep the second one from starting a new vehicle |
 | `SAME_VEHICLE` | 0.8 | One box lies inside another if at least this much of it does |
 | `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side when a vehicle has been detected only once, for every frame since YOLO last ran. With `--detect-every 3` that is 0.9 |
 | `RIDER_INSIDE` | 0.7 | If YOLO finds only the rider or only the bike, this much of that box has to be inside the box around both |

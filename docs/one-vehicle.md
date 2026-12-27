@@ -31,20 +31,21 @@ distance of the middle of the box from the line, in pixels. It is negative until
 2. **Find the vehicles.** [`detect`](../flowcount/detector.py#L300) returns YOLO's boxes. For the sample
    clip in the dashboard, they come from a file. In frames 91 and 92, one of them is already around our car,
    but YOLO is only 24% and 32% sure. In frame 93 it is 44%.
-3. **Give it a number.** [`update`](../flowcount/tracker.py#L208) tries to match every box with a vehicle it
+3. **Give it a number.** [`update`](../flowcount/tracker.py#L212) tries to match every box with a vehicle it
    already knows. No vehicle is near this one. To become a new vehicle, a box needs a confidence of 0.35
-   (`track_high_thresh`). So the first two are dropped, and the third becomes number 30.
+   (`track_high_thresh`), and it must not be a [second box](DESIGN.md#following-vehicles) on a vehicle that
+   already has one. So the first two are dropped, and the third becomes number 30.
 4. **Find it again.** In frame 94, YOLO misses the car. In frame 95, it is only 23% sure, and takes it for a
    truck. That isn't enough for a new vehicle, but in its second round `update` uses such boxes to continue
    one. Cars and trucks may be matched, because YOLO mixes them up. The car has moved far in two frames, and
-   its speed isn't known yet. So [`_match`](../flowcount/tracker.py#L312) makes both boxes larger, and they
+   its speed isn't known yet. So [`_match`](../flowcount/tracker.py#L316) makes both boxes larger, and they
    overlap by 0.47. Without that it would be 0.296, and 0.3 is needed (`iou_threshold`).
 5. **Predict where it will be.** Now it has a speed: 14 pixels to the right and 13 up in each frame.
    [`predict`](../flowcount/motion.py#L47) moves the box by that before every frame, and
    [`correct`](../flowcount/motion.py#L55) adjusts box and speed whenever YOLO has found the car. In frame
    96, the predicted box and YOLO's box already overlap by 0.88. When YOLO misses the car in frame 97, its
    box just moves on.
-6. **Show it.** [`_in_view`](../flowcount/tracker.py#L246) passes on only the vehicles that were detected at
+6. **Show it.** [`_in_view`](../flowcount/tracker.py#L250) passes on only the vehicles that were detected at
    least three times (`min_hits`), because YOLO sometimes sees one where there is none. It also leaves a
    vehicle out while YOLO has missed it more than once in a row (`output_coast`). The line then looks back
    to the place where the car was first detected, so a crossing before this moment still counts
@@ -55,7 +56,7 @@ distance of the middle of the box from the line, in pixels. It is negative until
    but only by 0.1 pixels. Boxes jitter, so it has to be past by a tenth of the box's shorter side, which is
    4.1 pixels here. In frame 146 it is.
 8. **Say what it is.** YOLO called it a car 50 times and a truck twice. The type with the highest total
-   confidence wins ([`label`](../flowcount/tracker.py#L150)): 30.0 for car, 0.8 for truck.
+   confidence wins ([`label`](../flowcount/tracker.py#L154)): 30.0 for car, 0.8 for truck.
 
 The result is an event, `car 30 crossed westbound (in)`. It goes to the log and the dashboard, and with
 `--export-csv` or `--export-db` to a file or a database. The box turns yellow for 12 frames.

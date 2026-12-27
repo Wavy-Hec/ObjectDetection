@@ -36,6 +36,10 @@ LOOKALIKES = ("car", "truck", "bus")
 # Two boxes of lookalikes that overlap more than this are one vehicle.
 DOUBLE_BOX_IOU = 0.7
 
+# If one of the two lies inside the other, this much overlap is enough to keep the second one
+# from starting a new vehicle.
+SECOND_BOX_IOU = 0.3
+
 # After one detection a track has no speed yet, and the next box of a fast car may not overlap
 # the first one, above all with --detect-every. So for this match both boxes are grown on every
 # side by this fraction of their size, for each frame since YOLO last ran.
@@ -276,7 +280,7 @@ class Tracker:
         return kept
 
     def _is_second_box(self, det: Detection) -> bool:
-        """True if a vehicle that already has a box in this frame could also have this one.
+        """True if a vehicle that already has a box in this frame seems to have this one, too.
 
         When the sun is low, YOLO can draw one box around a car and another one around the car
         and its shadow. They overlap less than other double boxes, but one is inside the other.
@@ -285,7 +289,7 @@ class Tracker:
             track.time_since_update == 0
             and self._look_alike(track.label, det.class_label)
             and share_of_smaller(track.motion.bbox, det.bbox) >= SAME_VEHICLE
-            and iou(track.motion.bbox, det.bbox) >= self.iou_threshold
+            and iou(track.motion.bbox, det.bbox) >= SECOND_BOX_IOU
             for track in self.followed
         )
 

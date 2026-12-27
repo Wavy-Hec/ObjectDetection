@@ -45,9 +45,10 @@ Several things could give one vehicle two numbers, and so two counts:
 - YOLO draws two boxes on it, one as a car and one as a truck. Only the one with the higher
   confidence is used.
 - The sun is low, and YOLO draws one box around the car and another one around the car and its
-  shadow. These two overlap less, but one lies inside the other. A box like that doesn't start a new
-  vehicle. ([Without this](benchmarks.md#with-a-low-sun), the count for one direction of a highway was 14%
-  too high.) Two cars that already have numbers keep them when one of them drives past the other.
+  shadow. These two overlap less, but one lies inside the other. The tracker goes on with the one that fits
+  its prediction better, and the other one doesn't start a new vehicle.
+  ([Without this](benchmarks.md#with-a-low-sun), it counted 14% more in one direction of a highway.) Two cars
+  that already have numbers keep them when one of them drives past the other.
 - It is a bicycle or a motorcycle, and YOLO draws a second box around the rider. The two
   become one box. From far away YOLO often finds only the rider, so a person can turn into a
   bicycle and keep the number. If YOLO misses the rider or the bike for a moment, the other
@@ -65,8 +66,11 @@ What the tracker can't do:
 
 - It goes by position only, not by looks. A vehicle that was hidden for more than 30 frames
   comes back with a new number.
-- A vehicle that is first seen right behind another one gets its number a bit later, when a fifth of its
-  box is outside the other box.
+- A vehicle that is first seen right behind or in front of another one of a similar size gets no number until
+  a fifth of the smaller box is outside the larger one. If it has crossed the line by then, it isn't counted.
+- With a low sun and YOLO on every 2nd or 3rd frame, it
+  [loses some cars](benchmarks.md#with-a-low-sun), because the box jumps between the car and the car with its
+  shadow.
 - The camera has to stand still, unless you use [`--stabilize`](#a-camera-that-moves).
 - Vehicles can be too fast for it. After the first detection their speed isn't known yet, and
   the box still has to overlap the next one. At 25 frames a second this is no problem for
