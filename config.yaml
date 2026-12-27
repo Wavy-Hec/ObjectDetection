@@ -25,7 +25,8 @@ tracker:
   iou_threshold: 0.3           # [--iou-threshold] overlap needed between a box and the place
                                # where the vehicle was expected
   class_aware: true            # a box has to be of the same kind as the vehicle it is matched to
-  lookalikes: [car, truck, bus]  # these are one kind, because YOLO mixes them up
+  lookalikes: [car, truck, bus]  # these are one kind, because YOLO mixes them up. And if YOLO draws
+                               # two boxes on one of them, it still counts once
   output_coast: 1              # keep showing a vehicle for this many missed detections
 
 visualization:

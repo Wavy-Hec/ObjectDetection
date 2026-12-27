@@ -47,6 +47,7 @@ dev = [
 [project.scripts]
 flowcount = "flowcount.cli:main"
 flowcount-web = "flowcount.web:main"
+flowcount-report = "flowcount.report:main"
 
 [project.urls]
 Repository = "https://github.com/Wavy-Hec/ObjectDetection"
@@ -58,7 +59,7 @@ version = { attr = "flowcount.__version__" }
 include = ["flowcount*"]
 
 [tool.setuptools.package-data]
-"flowcount" = ["fonts/*"]
+"flowcount" = ["fonts/*", "report.html"]
 "flowcount.sample" = ["*"]
 "flowcount.web" = ["static/*"]
 

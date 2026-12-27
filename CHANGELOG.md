@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.9.0 - 2026-12-27
+
+### New
+
+- `flowcount-report runs/camera.db` makes a traffic report from a database: vehicles for every 15 minutes, by
+  line and by type, their average speed, and the busiest hour. It is printed as a table. `--html` saves it as a
+  page to print, and `--csv` for Excel. [Examples](docs/examples.md#traffic-reports). It is a new command, so
+  run `pip install -e ".[yolo,web]"` once more after an update.
+- The database of `--export-db` has a new table, `watched`. It records when there was a picture, so that a lost
+  camera doesn't look like less traffic. Older databases still work, but don't have it.
+- [One vehicle, from the video to the count](docs/one-vehicle.md#its-speed) now also follows a car through the
+  code that measures its speed.
+
+### Fixed
+
+- When the sun is low, a car could be counted twice, because YOLO drew one box around it and another one
+  around the car and its shadow. On a highway in the morning, this added
+  [14%](docs/benchmarks.md#with-a-low-sun) to the count for one direction. In the dark, some of the cars that
+  were counted twice because of their taillights now count once, too.
+
+### Changed
+
+- `examples/sr57_speeds.yaml` is now `examples/sr57.yaml` and also has counting lines.
+
 ## 0.8.0 - 2026-12-25
 
 FlowCount can measure how fast vehicles drive.

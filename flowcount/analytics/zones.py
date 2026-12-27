@@ -16,7 +16,7 @@ from collections.abc import Sequence
 import cv2
 import numpy as np
 
-from ..boxes import SAME_PLACE, is_elsewhere
+from ..boxes import SAME_PLACE, SAME_VEHICLE, is_elsewhere
 from ..visualization import Canvas
 from .base import Analyzer, Event, FrameContext, Point, box_size, how_long
 from .debris import RoadWatch
@@ -27,10 +27,6 @@ from .visits import Moment, Stopwatch, Visit
 # How far outside the edge a vehicle has to be to have left, as a fraction of the shorter
 # side of its box. Boxes jitter, so a vehicle on the edge would go in and out without it.
 EXIT_MARGIN = 0.1
-
-# Two boxes detected at the same time are one vehicle only if this much of one lies inside
-# the other. SAME_PLACE isn't enough: the boxes of parked cars in a row can overlap by half.
-SAME_VEHICLE = 0.8
 
 
 class Zone(Analyzer):

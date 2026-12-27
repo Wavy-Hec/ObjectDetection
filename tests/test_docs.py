@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 import flowcount
-from flowcount import cli
+from flowcount import cli, report
 from flowcount.analytics import AlertWebhook
 from flowcount.config import AppConfig, load_config
 from flowcount.layout import Layout
@@ -64,8 +64,11 @@ def commands():
 @pytest.mark.parametrize("command", commands())
 def test_every_command_is_valid(command):
     program, *arguments = shlex.split(command, comments=True)
-    parse = {"flowcount": cli.parse_arguments, "flowcount-web": server.parse_arguments}[program]
-    args = parse(arguments)
+    args = {
+        "flowcount": cli.parse_arguments,
+        "flowcount-web": server.parse_arguments,
+        "flowcount-report": report.parse_arguments,
+    }[program](arguments)
     if program == "flowcount" and (args.count_line or args.zone) and not args.layout:
         cli.choose_layout(args, SimpleNamespace(width=1440, height=1080))  # they make sense, too
 

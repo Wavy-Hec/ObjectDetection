@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Traffic report</title>
+<style>
+  body {
+    margin: 0 auto;
+    max-width: 1000px;
+    padding: 32px 24px;
+    background: #fff;
+    color: #1d2126;
+    font: 15px/1.45 Overpass, system-ui, sans-serif;
+    print-color-adjust: exact; /* browsers leave out colors when they print */
+  }
+  section + section { margin-top: 56px; break-before: page; }
+
+  /* A road sign, as in the dashboard. */
+  header { display: inline-block; padding: 4px; border-radius: 12px; background: #006747; color: #fff; }
+  header div { padding: 10px 22px 8px; border: 2px solid; border-radius: 9px; }
+  h1, header p { margin: 0; }
+  h1 { font-size: 25px; line-height: 1.25; overflow-wrap: anywhere; }
+
+  .table { overflow-x: auto; } /* on a phone, a wide table can be moved */
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 3px 0 3px 18px; text-align: right; font-weight: 400; }
+  th:first-child { padding-left: 4px; text-align: left; }
+  th:last-child, td:last-child { padding-right: 4px; }
+  thead th { vertical-align: bottom; color: #5b6268; font-size: 13px; line-height: 1.2; }
+  tr { border-bottom: 1px solid #dfe1e3; break-inside: avoid; }
+  thead tr, tbody tr:last-child { border-color: #1d2126; }
+  tfoot * { font-weight: 700; }
+
+  /* The total, with a bar in front of it. */
+  .total { width: 45%; min-width: 130px; text-align: left; }
+  tbody .total::before {
+    content: "";
+    display: inline-block;
+    width: calc(var(--bar) * (100% - 60px));
+    height: 11px;
+    margin-right: 8px;
+    background: #006747;
+  }
+  .busiest { background: #ffedb0; }
+  span.busiest { display: inline-block; padding: 3px 8px; }
+  span:empty { display: none; }
+  .missed .seen { color: #a6192e; font-weight: 700; }
+  footer { margin-top: 24px; color: #5b6268; font-size: 13px; overflow-wrap: anywhere; }
+
+  @media print {
+    body { padding: 0; font-size: 11px; }
+    thead th, footer { font-size: 9.5px; }
+    th, td { padding-left: 9px; }
+    .total { min-width: 110px; }
+    .table { overflow: visible; }
+    tfoot { display: table-row-group; } /* once at the end, not on every page */
+  }
+</style>
+</head>
+<body>
+$tables
+</body>
+</html>

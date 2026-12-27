@@ -31,7 +31,7 @@ keep going:
 
 ```bash
 flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
-    --layout runs/sr57.yaml --stop-after 600 --export-db runs/sr57.db
+    --layout runs/sr57.yaml --stop-after 600
 ```
 
 On the afternoon of December 24, this counted 904 vehicles that drove to the left, which is south here, and
@@ -44,24 +44,27 @@ got these numbers:
 | | By eye | YOLO11n | YOLO11s | YOLO11m |
 |---|---|---|---|---|
 | southbound (`left`) | 87 | 81 (6 missed) | 84 (3 missed) | 87 |
-| northbound (`right`) | 71 | 70 (2 missed, 1 too many) | 72 (1 too many) | 71 |
+| northbound (`right`) | 71 | 70 (2 missed, 1 too many) | 71 | 71 |
 
 The missed cars were dark, far away or behind another one. YOLO11m found them all, but it needs a graphics
 card to keep up with the camera.
 
-To see how fast they drive, use [examples/sr57_speeds.yaml](../examples/sr57_speeds.yaml). It has a zone on
-each side of the road, with a [known length](examples.md#how-long-is-the-zone):
+To see how fast they drive, too, use [examples/sr57.yaml](../examples/sr57.yaml). On each side of the road,
+it has a line and a zone with a [known length](examples.md#how-long-is-the-zone):
 
 ```bash
 flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
-    --layout examples/sr57_speeds.yaml
+    --layout examples/sr57.yaml --export-db runs/sr57.db
 ```
 
 ![Both sides of the highway from above, each with a blue zone. The labels say 118 km/h on average northbound and 114 km/h southbound.](../assets/live_speeds.jpg)
 
-In 200 seconds on the morning of December 24, the average was 114 km/h northbound and 115 km/h southbound. The
-camera can be turned at any time, and then the zones are no longer on these lanes. So compare your picture with
-this one first.
+On the morning of December 27, 2026, 4,674 vehicles drove north and 5,599 south between 10:45 and 11:45. On
+average, they drove 116 and 117 km/h. The [traffic report](examples.md#traffic-reports) shows this for every
+15 minutes.
+
+The camera can be turned at any time, and then the zones are no longer on these lanes. So compare your picture
+with this one first.
 
 After dark, add `--config examples/night.yaml`. There is a
 [picture of this road after sunset](../README.md#count-in-the-dark).
