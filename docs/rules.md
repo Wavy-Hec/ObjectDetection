@@ -43,12 +43,16 @@ So near and far vehicles are treated the same, and so are small and large videos
   walking past.
 - As soon as YOLO sees a bicycle or motorcycle under a person, the frames in which it saw only
   a person no longer count for the type.
+- A box doesn't start a new vehicle if it could also belong to one that already has a box in this
+  frame. That is the case if the two overlap by at least `iou_threshold` and one lies inside the other
+  (`SAME_VEHICLE`). This is for cars, trucks and buses, and for bicycles and motorcycles.
 - A vehicle is counted under the type it has when it crosses the line. The type can still
   change after that.
 
 | Name | Value | What it does |
 |---|---|---|
 | `DOUBLE_BOX_IOU` | 0.7 | Two boxes of cars, trucks or buses that overlap more than this are one vehicle. So are two boxes of bicycles or motorcycles |
+| `SAME_VEHICLE` | 0.8 | One box lies inside another if at least this much of it does |
 | `NEWBORN_GROW` | 0.3 | How much both boxes are grown on each side when a vehicle has been detected only once, for every frame since YOLO last ran. With `--detect-every 3` that is 0.9 |
 | `RIDER_INSIDE` | 0.7 | If YOLO finds only the rider or only the bike, this much of that box has to be inside the box around both |
 | `FEET_BELOW_BIKE` | 0.1 | How far a rider's feet may be below the box of the bike |
@@ -98,7 +102,8 @@ These are for `--learn-layout`.
 - In a zone, a person and a vehicle are never taken for each other. A driver who gets out of a
   parked truck is a second visit.
 - If YOLO draws several boxes on one parked vehicle, its visit ends when the last of them has
-  left.
+  left. For that, one of the boxes has to lie inside another one by `SAME_VEHICLE`, or by `SAME_PLACE`
+  if it's a truck or a bus.
 - Vehicles that are still in a zone when the video ends get a `zone_exit`, too.
 - In the CSV and the database, a `zone_exit` has the time when the vehicle was last seen. The
   list in the dashboard shows when it was noticed, which can be some seconds later.
@@ -106,7 +111,6 @@ These are for `--learn-layout`.
 | Name | Value | What it does |
 |---|---|---|
 | `EXIT_MARGIN` | 0.1 | How far outside a zone counts as left |
-| `SAME_VEHICLE` | 0.8 | Two boxes detected at the same time are one vehicle only if this much of one is inside the other. For trucks and buses `SAME_PLACE` is enough |
 | `LONGEST_HIDDEN_S` | 10 | Seconds a standing vehicle may be hidden without ending its visit. If it had stood for less than that, it may be hidden for as long as it had stood |
 | `CLOCK_WAS_SET_S` | 3600 | If more seconds than this pass between two frames, the computer's clock was changed. That gap isn't added to any stay, and a step back isn't either |
 
@@ -294,7 +298,33 @@ These are for `--stabilize`.
 | `LONGEST_GAP_S` | 5 | A camera outage longer than this is cut from the saved video |
 | `SAVE_EVERY` | 50 | Frames between writes to the database. Events are written at once |
 | `PATIENCE_S` | 5 | Seconds to wait while another program holds the database. It waits only once, until a save has worked again |
+| `GAP_S` | 5 | After this many seconds without a picture, the database notes a gap |
 | `PROGRESS_EVERY_S` | 5 | Seconds between progress messages |
+
+## Traffic reports
+
+`flowcount-report` adds up what is in the database.
+
+- A crossing is in the row of the 15 minutes in which it happened, by the clock of your computer. When the
+  clocks go back, an hour comes twice.
+- Trucks and buses are in one column, because YOLO often takes one for the other.
+- A speed belongs to the row in which the vehicle left the zone. The report shows the average.
+- The busiest hour begins with a row (at :00, :15, :30 or :45 if rows have 15 minutes) and doesn't go past
+  midnight. If two hours
+  are equal, it is the first one. If a table has less than an hour of rows, there is none.
+- The peak hour factor is the busiest hour divided by four times its busiest 15 minutes
+  ([5.9 in this manual](https://www.oregon.gov/odot/Planning/Documents/APMv2_Ch5.pdf)). It is left out if
+  rows have another length, if fewer than 59.5 minutes of the hour were seen, or if that isn't known.
+- The minutes seen are red on the page if more than 3 seconds are missing. If there was no picture at all, the
+  other cells of the row are empty. There are no rows before the first and after the last picture of a day.
+- A run from before version 0.9 doesn't say when there was a picture. If a day has such a run, its report has no
+  minutes seen, and an outage shows as 0.
+- Runs with the same camera address are added up. Each run of a video has a table of its own.
+
+| Name | Value | What it does |
+|---|---|---|
+| `LONGEST_VIDEO_S` | 100000000 | A time above this many seconds is from a camera and counts from 1970. No video is that long |
+| `PORTION` | 10000 | Events that the report reads at once. In between, a running count can save its own events |
 
 ## The dashboard
 

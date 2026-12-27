@@ -5,7 +5,7 @@ same clips. On Windows, write each command on one line, without the `\`.
 
 - [Count both directions of a highway](#count-both-directions-of-a-highway)
 - [Count many videos](#count-many-videos)
-- [Vehicles per hour](#vehicles-per-hour)
+- [Traffic reports](#traffic-reports)
 - [How long does each car stop?](#how-long-does-each-car-stop)
 - [Crossings over time, with pandas](#crossings-over-time-with-pandas)
 - [Speeds in both directions](#speeds-in-both-directions)
@@ -60,19 +60,51 @@ GROUP BY run_id, line;
 | i580.mp4 | eastbound | 35 |
 | i580.mp4 | westbound | 33 |
 
-## Vehicles per hour
+## Traffic reports
 
-You can read the database while a camera is still writing to it:
+The [README](../README.md#get-a-traffic-report) shows how to make a page with `flowcount-report`. You also get
+the same numbers in the terminal, even while the count is still running:
 
-```sql
-SELECT strftime('%Y-%m-%d %H:00', timestamp, 'unixepoch', 'localtime') AS hour,
-       count(*) AS vehicles
-FROM events
-WHERE kind = 'line_cross'
-GROUP BY hour;
+```bash
+flowcount-report runs/sr57.db
 ```
 
-It also gets the position of every vehicle in every frame. On a highway that is about 2 GB a day.
+- `km/h` is the average of the vehicles that left the zone in these 15 minutes and got a speed. Each counts
+  once. Traffic engineers call this the time mean speed.
+- `minutes seen` is how long there was a picture. If it is less than 15, vehicles are missing.
+- The peak hour factor compares the busiest hour with four times its busiest 15 minutes. 1 means that all four
+  quarters of this hour had the same traffic. [Usually](https://www.oregon.gov/odot/Planning/Documents/APMv2_Ch5.pdf) it is
+  between 0.80 and 0.98.
+- The times are those of your computer. For a camera far away, you can set another time zone on Linux and Mac:
+  `TZ=America/Los_Angeles flowcount-report runs/sr57.db`.
+
+If a camera runs for several days, each gets a table. `--day 2026-12-27` picks one. If several cameras or videos
+are in the database, `--only` picks those with a text in their name, for example `--only "run 2"`. `--minutes 60`
+gives a row for every hour.
+
+`--csv runs/sr57.csv` saves the table for Excel. It has more columns than the page: the cars and the trucks and
+buses for each line.
+
+A video has no time of day. With `--start`, you say when it was filmed:
+
+```bash
+flowcount --input traffic.mp4 --no-display --export-db runs/traffic.db
+flowcount-report runs/traffic.db --start "2026-12-24 07:00" --html runs/traffic.html
+```
+
+If there are several videos in the database, choose one with `--only` first.
+
+For everything else, you can ask the database yourself. This gives the trucks on each line:
+
+```sql
+SELECT json_extract(data, '$.line') AS line, count(*) AS trucks
+FROM events
+WHERE kind = 'line_cross' AND class_label = 'truck'
+GROUP BY line;
+```
+
+The table `watched` has a row for each stretch of time with a picture, with the columns `since` and `until`. So
+it also shows when a camera was lost. The table `tracks` has the position of every vehicle in every frame. On a highway that is about 2 GB a day.
 
 ## How long does each car stop?
 
@@ -165,16 +197,7 @@ to Duisburg   20.0  88.9  15.2  55.2  92.6  105.1  107.9
 85 of 100 vehicles don't drive faster than the speed in the column `85%`. Traffic engineers use it to
 judge speed limits.
 
-If a camera runs for days, the database gives the average for every hour:
-
-```sql
-SELECT strftime('%Y-%m-%d %H:00', timestamp, 'unixepoch', 'localtime') AS hour,
-       json_extract(data, '$.zone') AS zone,
-       round(avg(json_extract(data, '$.speed_kmh'))) AS average_kmh
-FROM events
-WHERE kind = 'zone_exit'
-GROUP BY hour, zone;
-```
+If a camera runs for hours, a [traffic report](#traffic-reports) shows the average for every 15 minutes.
 
 ## How long is the zone?
 

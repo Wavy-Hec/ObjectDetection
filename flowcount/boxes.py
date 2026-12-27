@@ -11,6 +11,10 @@ import numpy as np
 # around the trailer as well.
 SAME_PLACE = 0.5
 
+# Two boxes detected at the same time are one vehicle only if this much of one lies inside
+# the other. SAME_PLACE isn't enough: the boxes of parked cars in a row can overlap by half.
+SAME_VEHICLE = 0.8
+
 # A vehicle that drives away from a low camera gets smaller, and its box stays inside the old
 # one. So it has also moved if its box has less than this share of its former area. If
 # something hid that much of a parked car, YOLO wouldn't find it.

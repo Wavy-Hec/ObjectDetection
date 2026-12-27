@@ -118,6 +118,38 @@ def test_two_boxes_on_one_vehicle():
     assert ids_and_labels(tracks) == [(1, "car")]
 
 
+def test_car_and_its_long_shadow():
+    """Real boxes from a low morning sun: the car alone, and the car with its shadow."""
+    tracker = Tracker(min_hits=1)
+    for _ in range(5):
+        alone = Detection([519, 330, 574, 379], "car", 0.543)
+        with_shadow = Detection([521, 331, 615, 379], "car", 0.536)
+        tracks = tracker.update([alone, with_shadow])
+    assert [t.id for t in tracks] == [1]
+    assert tracks[0].bbox == pytest.approx(alone.bbox)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        [130, 100, 230, 160],  # overlaps by more than half, but a third of it is outside
+        [110, 125, 150, 155],  # inside, but far too small to be the same vehicle
+    ],
+)
+def test_vehicle_in_front_of_another(other):
+    tracks = Tracker(min_hits=1).update([car(100, 0.9, "truck"), Detection(other, "car", 0.8)])
+    assert ids_and_labels(tracks) == [(1, "truck"), (2, "car")]
+
+
+def test_car_drives_past_another():
+    """Both have a number before one box lies inside the other, and both keep it."""
+    tracker = Tracker(min_hits=1)
+    for x in range(0, 200, 5):
+        passing = Detection([x, 105, x + 80, 155], "car", 0.6)
+        tracks = tracker.update([car(100, 0.9), passing])
+        assert [(t.id, t.time_since_update) for t in tracks] == [(1, 0), (2, 0)]
+
+
 def test_person_in_front_of_a_car():
     tracks = Tracker(min_hits=1).update([car(104, 0.9, "person"), car(100, 0.6)])
     assert ids_and_labels(tracks) == [(1, "person"), (2, "car")]

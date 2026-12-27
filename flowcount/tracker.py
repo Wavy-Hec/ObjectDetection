@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from .boxes import grow, iou, iou_matrix, share_of_smaller
+from .boxes import SAME_VEHICLE, grow, iou, iou_matrix, share_of_smaller
 from .detector import Detection
 from .motion import BoxMotion
 from .riders import BIKES, BikeWithRider, join_riders
@@ -224,7 +224,7 @@ class Tracker:
             if bike:
                 bike.update_from_part(det)
                 missed.remove(bike)
-            else:
+            elif not self._is_second_box(det):
                 self.followed.append(_Followed(self._next_id, det))
                 self._next_id += 1
         for track in missed:
@@ -258,12 +258,14 @@ class Tracker:
             return "person or bike"  # from far away, YOLO often finds only the person on a bike
         return label
 
+    def _look_alike(self, a: str, b: str) -> bool:
+        return any(a in group and b in group for group in (self.lookalikes, BIKES))
+
     def _is_double_box(self, a: Detection, b: Detection) -> bool:
         """True if two boxes are on one vehicle, for example one as a car and one as a truck."""
-        look_alike = any(
-            a.class_label in group and b.class_label in group for group in (self.lookalikes, BIKES)
+        return (
+            self._look_alike(a.class_label, b.class_label) and iou(a.bbox, b.bbox) > DOUBLE_BOX_IOU
         )
-        return look_alike and iou(a.bbox, b.bbox) > DOUBLE_BOX_IOU
 
     def _drop_double_boxes(self, detections: list[Detection]) -> list[Detection]:
         """Of two boxes on one vehicle, keep the more confident one."""
@@ -272,6 +274,20 @@ class Tracker:
             if not any(self._is_double_box(det, other) for other in kept):
                 kept.append(det)
         return kept
+
+    def _is_second_box(self, det: Detection) -> bool:
+        """True if a vehicle that already has a box in this frame could also have this one.
+
+        When the sun is low, YOLO can draw one box around a car and another one around the car
+        and its shadow. They overlap less than other double boxes, but one is inside the other.
+        """
+        return any(
+            track.time_since_update == 0
+            and self._look_alike(track.label, det.class_label)
+            and share_of_smaller(track.motion.bbox, det.bbox) >= SAME_VEHICLE
+            and iou(track.motion.bbox, det.bbox) >= self.iou_threshold
+            for track in self.followed
+        )
 
     def _is_parked(self, bike: Detection) -> bool:
         """True if this bike has been standing here without a rider.

@@ -1,0 +1,16 @@
+# Lines that count and zones that measure speeds, for the camera of Caltrans at State Route 57 in
+# Brea, California: https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8
+# They fit the way it was turned on December 27, 2026. The dashes there repeat every 48 feet (14.63 m).
+frame: [1280, 720]
+lines:
+  - name: northbound
+    points: [[526, 608], [698, 334]]
+  - name: southbound
+    points: [[940, 267], [894, 413]]
+zones:
+  - name: northbound
+    points: [[543, 646], [1030, 492], [530, 274], [286, 304]]
+    length: 58.5  # four dashes
+  - name: southbound
+    points: [[976, 455], [1246, 385], [781, 265], [569, 288]]
+    length: 43.9  # three dashes

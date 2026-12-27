@@ -87,6 +87,7 @@ def switch_off(rule: str) -> dict:
         return {"track_low_thresh": 0.35}
     if rule == "double-boxes":  # two boxes on one vehicle are both kept
         tracker.DOUBLE_BOX_IOU = 1.0
+        tracker.Tracker._is_second_box = lambda self, det: False
     if rule == "grow":  # a fast vehicle's first two boxes have to overlap
         tracker.NEWBORN_GROW = 0.0
     if rule == "origin":  # crossings before a vehicle is shown don't count

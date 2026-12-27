@@ -53,14 +53,14 @@ python scripts/evaluate.py ua_detrac_training_set
 
 | YOLO11n | Crossings | Missed | Extra |
 |---|---|---|---|
-| on every frame | 2,589 | 186 | 25 |
-| only the seven that were used | 1,224 | 69 | 19 |
+| on every frame | 2,589 | 186 | 23 |
+| only the seven that were used | 1,224 | 69 | 17 |
 | only the four for checking | 1,365 | 117 | 6 |
-| on every 3rd frame | 2,589 | 220 | 47 |
+| on every 3rd frame | 2,589 | 220 | 44 |
 
 Most vehicles cross all three lines. The 2,589 crossings are 943 vehicles, and the 186 missed ones are 98
 vehicles. The result depends a little on what counts as found: with half of the 25 frames and 50 pixels,
-201 are missed and 40 are extra, and with twice as much 179 and 20.
+201 are missed and 38 are extra, and with twice as much 179 and 18.
 
 Most mistakes are vehicles that were missed, and that is mostly up to YOLO: four out of five of them
 were detected in fewer than half of the frames around the line. 174 of the 186 are in four recordings
@@ -81,9 +81,9 @@ So put the line where nothing stands in front of the vehicles.
 
 | | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
 |---|---|---|---|---|
-| YOLO11n | 186 | 25 | 220 | 47 |
-| YOLO11s | 112 | 40 | 138 | 58 |
-| YOLO11m | 56 | 35 | 57 | 54 |
+| YOLO11n | 186 | 23 | 220 | 44 |
+| YOLO11s | 112 | 40 | 139 | 58 |
+| YOLO11m | 56 | 35 | 57 | 53 |
 | YOLO11x | not measured | | 48 | 60 |
 
 YOLO11m also finds most of the vehicles behind the hedge and the fence. It missed 40 of those 344, and
@@ -106,7 +106,7 @@ python scripts/evaluate.py ua_detrac_training_set --tracker ultralytics-tracker
 
 | | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
 |---|---|---|---|---|
-| FlowCount | 186 | 25 | 220 | 47 |
+| FlowCount | 186 | 23 | 220 | 44 |
 | BoT-SORT | 238 | 45 | 983 | 45 |
 | ByteTrack | 252 | 49 | 1,032 | 32 |
 | Ultralytics Tracker, the default there | 402 | 23 | 384 | 30 |
@@ -116,10 +116,10 @@ ByteTrack 168 and the Ultralytics Tracker 272.
 
 The other trackers use boxes with a confidence of 0.10 or more, and FlowCount those with 0.20 or more.
 With the limits of ByteTrack and BoT-SORT (0.10, and 0.25 to start a vehicle), FlowCount misses even
-fewer: 140, with 58 extra (`--confidence 0.1 --set track_high_thresh=0.25`).
+fewer: 140, with 46 extra (`--confidence 0.1 --set track_high_thresh=0.25`).
 
 Part of the difference is the rule for counting. With the rule of `ObjectCounter`, FlowCount's tracker
-misses 201 crossings. On every 3rd frame it misses 358, about as many as the Ultralytics Tracker.
+misses 202 crossings. On every 3rd frame it misses 358, about as many as the Ultralytics Tracker.
 
 ByteTrack and BoT-SORT have a problem with every 3rd frame. The vehicles move so far in between that
 their boxes overlap little, and these two also multiply the overlap by YOLO's confidence (`fuse_score`).
@@ -134,17 +134,17 @@ vehicles cross the three lines. YOLO ran on every 2nd frame:
 
 | | Crossings | Missed | Extra | Missed with `night.yaml` | Extra with `night.yaml` |
 |---|---|---|---|---|---|
-| SR-57 after sunset, 72 seconds | 238 | 106 | 13 | 59 | 25 |
-| The same with YOLO11m | 238 | 67 | 2 | 38 | 7 |
-| I-74 at night, 150 seconds | 103 | 58 | 0 | 34 | 1 |
+| SR-57 after sunset, 72 seconds | 238 | 107 | 10 | 59 | 10 |
+| The same with YOLO11m | 238 | 67 | 2 | 38 | 3 |
+| I-74 at night, 150 seconds | 103 | 58 | 0 | 34 | 0 |
 | The same with YOLO11m | 103 | 47 | 0 | 29 | 0 |
 | `MVI_39851`, a street with streetlights | 89 | 1 | 1 | 1 | 10 |
 
-On SR-57, FlowCount missed 72 of the 128 cars that drive away, but only 34 of the 110 that come toward
+On SR-57, FlowCount missed 73 of the 128 cars that drive away, but only 34 of the 110 that come toward
 the camera. Most of the extra ones there are cars counted twice, because YOLO also drew a box around
 their taillights.
 
-These limits aren't the default, because they also let in more extra counts: 58 instead of 25 on the 11
+These limits aren't the default, because they also let in more extra counts: 46 instead of 23 on the 11
 labeled recordings. The last row is the worst case. FlowCount had missed almost nothing on that street,
 and now it also counts a railing, a bus shelter, the light of a car on the road, and more cars twice.
 False alerts get more frequent, too: in two clips of busy sidewalks, `--intrusion` gave 12 instead of 4 in
@@ -153,19 +153,34 @@ four minutes.
 YOLO11s missed fewer vehicles than YOLO11n on SR-57, but more on I-74. With `--imgsz 1280`, YOLO11n missed
 even more on SR-57 (205). Making the picture brighter didn't help.
 
+### With a low sun
+
+On the morning of December 27, 2026, every car on SR-57 had a shadow as long as itself. YOLO often drew two
+boxes for one car, one without the shadow and one with it. FlowCount has a
+[rule](DESIGN.md#following-vehicles) for that. Here the same boxes were counted with and without it:
+
+| SR-57, northbound | By eye | With the rule | Without it |
+|---|---|---|---|
+| 75 seconds from 9:52 | 101 | 103 | 112 |
+| 57 minutes from 9:04 | not counted | 3,173 | 3,618 |
+
+In the 75 seconds, no vehicle was missed, and two were counted twice. In the other direction, few cars had
+two boxes, and the counts are nearly the same: 4,014 and 4,030 in 57 minutes.
+
 ### What each rule is worth
 
-This is the same measurement with one rule switched off at a time (`--without`):
+This is the measurement [on labeled traffic](#on-labeled-traffic) with one rule switched off at a time
+(`--without`):
 
 | Without | Missed | Extra | Missed, every 3rd frame | Extra, every 3rd frame |
 |---|---|---|---|---|
-| (all rules on) | 186 | 25 | 220 | 47 |
+| (all rules on) | 186 | 23 | 220 | 44 |
 | `lookalikes`: car, truck and bus are one kind | 185 | 129 | 218 | 106 |
-| `double-boxes`: of two boxes on one vehicle, one is dropped | 186 | 111 | 215 | 98 |
-| `margin`: a vehicle has to be clearly past the line, and to move away before it counts again | 179 | 63 | 216 | 100 |
-| `second-round`: boxes with a low confidence continue a vehicle | 225 | 20 | 259 | 39 |
-| `origin`: the line goes back to where a vehicle was first detected | 208 | 18 | 361 | 37 |
-| `grow`: a new vehicle's box is made larger for the second match | 188 | 25 | 316 | 46 |
+| `double-boxes`: of two boxes on one vehicle, only one is used | 186 | 111 | 215 | 98 |
+| `margin`: a vehicle has to be clearly past the line, and to move away before it counts again | 179 | 61 | 216 | 97 |
+| `second-round`: boxes with a low confidence continue a vehicle | 225 | 19 | 259 | 38 |
+| `origin`: the line goes back to where a vehicle was first detected | 209 | 17 | 361 | 36 |
+| `grow`: a new vehicle's box is made larger for the second match | 188 | 23 | 316 | 44 |
 
 The first three keep vehicles from being counted twice, and cost almost nothing. The last two matter
 most when YOLO doesn't run on every frame. The rules for bicycles and motorcycles can't be measured
@@ -174,27 +189,28 @@ here, because the dataset has none.
 ### How much the exact numbers matter
 
 The same measurement again, with one number changed (`--set LINE_MARGIN=0.2`). These are missed and
-extra vehicles together, with YOLO on every frame and on every 3rd frame. As it is, there are 211
-and 267.
+extra vehicles together, with YOLO on every frame and on every 3rd frame. As it is, there are 209
+and 264.
 
 | Number | Smaller | Larger |
 |---|---|---|
-| `LINE_MARGIN`, 0.1 | 0.05: 210 and 267 | 0.2: 227 and 279 |
-| `DOUBLE_BOX_IOU`, 0.7 | 0.6: 211 and 267 | 0.8: 211 and 267 |
-| `NEWBORN_GROW`, 0.3 | 0.15: 211 and 269 | 0.6: 210 and 260 |
-| `DETECTION_ERROR`, 0.03 | 0.015: 215 and 281 | 0.06: 208 and 270 |
-| `SPEED_CHANGE`, 0.02 | 0.01: 209 and 270 | 0.04: 215 and 281 |
-| `UNKNOWN_SPEED`, 0.5 | 0.25: 210 and 267 | 1: 211 and 267 |
-| `iou_threshold`, 0.3 | 0.15: 200 and 253 | 0.6: 240 and 364 |
-| `track_high_thresh`, 0.35 | 0.25: 195 and 255 | 0.5: 242 and 309 |
+| `LINE_MARGIN`, 0.1 | 0.05: 208 and 264 | 0.2: 225 and 276 |
+| `DOUBLE_BOX_IOU`, 0.7 | 0.6: 209 and 264 | 0.8: 209 and 264 |
+| `SAME_VEHICLE`, 0.8 | 0.7: 209 and 264 | 0.9: 209 and 265 |
+| `NEWBORN_GROW`, 0.3 | 0.15: 209 and 267 | 0.6: 208 and 258 |
+| `DETECTION_ERROR`, 0.03 | 0.015: 213 and 278 | 0.06: 206 and 266 |
+| `SPEED_CHANGE`, 0.02 | 0.01: 207 and 266 | 0.04: 213 and 278 |
+| `UNKNOWN_SPEED`, 0.5 | 0.25: 208 and 264 | 1: 209 and 264 |
+| `iou_threshold`, 0.3 | 0.15: 195 and 251 | 0.6: 240 and 364 |
+| `track_high_thresh`, 0.35 | 0.25: 192 and 255 | 0.5: 242 and 312 |
 
-The exact values of the first six hardly matter: the total rises by at most 16. The last two matter
+The exact values of the first seven hardly matter: the total rises by at most 16. The last two matter
 more, and are settings in [config.yaml](../config.yaml). An overlap of 0.3 and three detections
 (`min_hits`) are also the defaults of [SORT](https://github.com/abewley/sort).
 
-Some changes make fewer mistakes than the 211: an `iou_threshold` of 0.15 (200), a `track_high_thresh` of
-0.25 (195), and both limits of ByteTrack (198). But on the seven recordings that were used while the
-counting was written, they make 90, 86 and 93 mistakes instead of 88. Only the four for checking get
+Some changes make fewer mistakes than the 209: an `iou_threshold` of 0.15 (195), a `track_high_thresh` of
+0.25 (192), and both limits of ByteTrack (186). But on the seven recordings that were used while the
+counting was written, they make 85, 83 and 87 mistakes instead of 86. Only the four for checking get
 clearly better. To choose the settings by those would be tuning on the test data.
 
 ### Proposed lines
@@ -205,11 +221,11 @@ which is where FlowCount counts if you don't give it a line (`--lines proposed` 
 
 | | Vehicles that cross | Missed | Extra |
 |---|---|---|---|
-| Proposed lines | 958 | 36 | 21 |
-| Middle of the picture | 664 | 46 | 25 |
+| Proposed lines | 949 | 34 | 25 |
+| Middle of the picture | 664 | 46 | 23 |
 
 Here the lines were proposed from the same traffic that is counted. If they are proposed from one half
-of each recording and tested on the other, 44 of 880 crossings are missed and 19 are extra.
+of each recording and tested on the other, 44 of 880 crossings are missed and 14 are extra.
 
 ### Alerts
 

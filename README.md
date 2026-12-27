@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml/badge.svg)](https://github.com/Wavy-Hec/ObjectDetection/actions/workflows/ci.yml)
 
-FlowCount counts traffic in a video, or live from a webcam, an IP camera or a public camera on the web. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It also measures speeds, and tells you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
+FlowCount counts traffic in a video, or live from a webcam, an IP camera or a public camera on the web. It finds vehicles with YOLO11, follows them from frame to frame, and counts each one that crosses a line you draw. It also measures speeds, makes traffic reports, and tells you when a vehicle stops where it shouldn't, when a person walks into an area, when something lies on the road, or when a driver goes the wrong way.
 
 ![A highway with cars in white boxes. Two yellow lines count them as they cross.](assets/i580.webp)
 
@@ -72,7 +72,7 @@ flowcount-web
 - Count [your own video](#count-your-own-video), [with a camera](#count-with-a-camera), [a live highway](#count-a-live-highway), [in the dark](#count-in-the-dark), [at a roundabout](#count-at-a-roundabout), or [a herd of bison](#count-a-herd-of-bison)
 - Measure [speeds](#measure-speeds) and [how long a red light lasts](#see-how-long-a-red-light-lasts)
 - Get an alert when [a vehicle stops](#get-an-alert-when-a-vehicle-stops) or [a driver goes the wrong way](#report-wrong-way-drivers)
-- [Check the count by eye](#check-the-count-by-eye), [save the numbers](#save-the-numbers), and [see where vehicles spend their time](#see-where-vehicles-spend-their-time)
+- [Check the count by eye](#check-the-count-by-eye), [save the numbers](#save-the-numbers), [get a traffic report](#get-a-traffic-report), and [see where vehicles spend their time](#see-where-vehicles-spend-their-time)
 
 On Windows, write each command on one line, without the `\`.
 
@@ -135,7 +135,7 @@ flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist
 
 ![The highway under an orange sky. Only the lights of the cars can be seen, and most of the near ones have a box. Two yellow lines count them.](assets/night.webp)
 
-On two dark roads with 341 vehicles, FlowCount missed 93 with these settings and 164 without them. Leave them out where there is enough light, because FlowCount then also counts more [things that aren't vehicles](docs/benchmarks.md#in-the-dark), and some vehicles twice.
+On two dark roads with 341 vehicles, FlowCount missed 93 with these settings and 165 without them. Leave them out where there is enough light, because FlowCount then also counts more [things that aren't vehicles](docs/benchmarks.md#in-the-dark), and some vehicles twice.
 
 ### Count at a roundabout
 
@@ -279,6 +279,23 @@ timestamp,frame_index,kind,track_id,class_label,where,direction,dwell_s,speed_km
 
 `runs/i580.csv` has the position of every vehicle in every frame, and its speed in pixels per frame. The next run with the same name replaces both files. The database keeps every run. There are [examples for SQL and pandas](docs/examples.md#count-many-videos).
 
+### Get a traffic report
+
+This counts [the same live highway](#count-a-live-highway) again and measures speeds, until you stop it with Ctrl+C:
+
+```bash
+flowcount --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --layout examples/sr57.yaml --no-display --export-db runs/sr57.db
+```
+
+While it runs, or afterwards, `flowcount-report` makes a table with a row for every 15 minutes, and a page that you can print or send:
+
+```bash
+flowcount-report runs/sr57.db --title "State Route 57 in Brea, California" --html runs/sr57.html
+```
+
+"Minutes seen" says how long there was a picture, so that a lost camera doesn't look like less traffic. The times are those of your computer. On Linux and Mac, you get those of California with `TZ=America/Los_Angeles` in front of the command. With `--csv`, you get the numbers for Excel. There are [more examples](docs/examples.md#traffic-reports), also for videos.
+
 ### See where vehicles spend their time
 
 ```bash
@@ -289,9 +306,9 @@ flowcount --input sample --heatmap runs/heatmap.jpg
 
 ### More
 
-[docs/examples.md](docs/examples.md) shows how to count many videos at once, get vehicles per hour, measure how long each car stops, save video, count planes and boats, and use FlowCount from Python.
+[docs/examples.md](docs/examples.md) shows how to count many videos at once, measure how long each car stops, save video, count planes and boats, and use FlowCount from Python.
 
-`flowcount --help` and `flowcount-web --help` list all options. To change a default, put a [config.yaml](config.yaml) in the folder you start the command from. An option wins over the file.
+`flowcount --help`, `flowcount-web --help` and `flowcount-report --help` list all options. To change a default, put a [config.yaml](config.yaml) in the folder you start the command from. An option wins over the file.
 
 ## How accurate it is
 
@@ -308,7 +325,7 @@ These three highway clips were counted by eye and by FlowCount. The I-580 is the
 
 YOLO11n is the default and the fastest model. It missed 4 of the 167 vehicles. YOLO11s made three mistakes, all on the A1, and YOLO11m one. [What went wrong](docs/benchmarks.md#counts) is in the measurements.
 
-These clips were filmed in daylight, from above, by a camera that stands still. On [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) of city traffic with 2,589 crossings, YOLO11n missed 186 and counted 25 too many. 174 of the missed ones are in four recordings in which a hedge or a fence hides part of the road. So put the line where nothing stands in front of the vehicles, and save a `--strip` to see how well it works.
+These clips were filmed in daylight, from above, by a camera that stands still. On [11 labeled recordings](docs/benchmarks.md#on-labeled-traffic) of city traffic with 2,589 crossings, YOLO11n missed 186 and counted 23 too many. 174 of the missed ones are in four recordings in which a hedge or a fence hides part of the road. So put the line where nothing stands in front of the vehicles, and save a `--strip` to see how well it works.
 
 A larger model finds more, also of the hidden vehicles: YOLO11m missed 56 instead of 186. If you have an NVIDIA graphics card, use `--model yolo11m.pt`. Without one, `--model yolo11s.pt --detect-every 2` is about as fast as the default, and missed 121.
 
@@ -358,7 +375,7 @@ curl http://localhost:8000/api/stats
 
 YOLO11 finds the vehicles in each frame. A tracker written for this project, based on the ideas of SORT and ByteTrack, matches them from frame to frame, so each vehicle keeps its number. With the same YOLO model, it [missed fewer vehicles](docs/benchmarks.md#compared-with-other-trackers) than ByteTrack, BoT-SORT and the default tracker of Ultralytics. A vehicle is counted when the middle of its box has crossed the line. Tracking and counting take one or two milliseconds per frame. Most of the time goes to YOLO.
 
-- [One vehicle, from the video to the count](docs/one-vehicle.md) follows a car through the code. Start here.
+- [One vehicle, from the video to the count](docs/one-vehicle.md) follows a car through the code, and another one through the part that measures [its speed](docs/one-vehicle.md#its-speed). Start here.
 - [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
 - [Every number and rule](docs/rules.md) lists everything that is built in.
 - [Measurements](docs/benchmarks.md) shows how accurate the counts and the speeds are, and how long the computing takes.

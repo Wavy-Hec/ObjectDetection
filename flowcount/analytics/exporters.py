@@ -103,6 +103,9 @@ class SQLiteExporter:
     Every row carries the ``run_id`` of the run it came from, so counting the
     same video twice doesn't double its totals. Several runs can write to it at
     the same time.
+
+    A fourth table, ``watched``, says from when to when there was a picture. Without it, a
+    camera that was lost for an hour would look like an hour without traffic.
     """
 
     # Frames between two writes to the database. Events are written at once, in case the
@@ -112,6 +115,9 @@ class SQLiteExporter:
     # Seconds to wait while another program is writing to the database. After that the rows
     # are kept, and written the next time.
     PATIENCE_S = 5.0
+
+    # After this many seconds without a picture, a new row starts in ``watched``.
+    GAP_S = 5.0
 
     EVENT_COLUMNS = {
         "frame_index": "INTEGER",
@@ -133,6 +139,7 @@ class SQLiteExporter:
             self.conn.close()
             raise
         self._waiting: list[tuple[str, list[tuple]]] = []  # (table, rows), not yet written
+        self._watched: list[list[float]] = []  # [since, until]. Only the last one still grows
         self._frames = 0
 
     def _start_run(self, source: str) -> int | None:
@@ -144,6 +151,10 @@ class SQLiteExporter:
             )
             self._prepare("tracks", TRACK_COLUMNS)
             self._prepare("events", self.EVENT_COLUMNS)
+            self.conn.execute(
+                "CREATE TABLE IF NOT EXISTS watched "
+                "(run_id INTEGER, since REAL, until REAL, PRIMARY KEY (run_id, since))"
+            )
             run = self.conn.execute(
                 "INSERT INTO runs (source, started) VALUES (?, ?)", (source, time.time())
             )
@@ -163,6 +174,10 @@ class SQLiteExporter:
         return [self.path]
 
     def write_tracks(self, ctx: FrameContext) -> None:
+        # A new row starts after a gap, and also if the computer's clock was set back.
+        if not self._watched or not 0 <= ctx.timestamp - self._watched[-1][1] <= self.GAP_S:
+            self._watched.append([ctx.timestamp, ctx.timestamp])
+        self._watched[-1][1] = ctx.timestamp
         self._waiting.append(("tracks", _track_rows(ctx)))
         self._frames += 1
         if self._frames % self.SAVE_EVERY == 0:
@@ -199,7 +214,11 @@ class SQLiteExporter:
                 self.conn.executemany(
                     f"INSERT INTO {table} (run_id, {names}) VALUES ({self.run_id}, {marks})", rows
                 )
+            self.conn.executemany(
+                f"INSERT OR REPLACE INTO watched VALUES ({self.run_id}, ?, ?)", self._watched
+            )
         self._waiting.clear()
+        del self._watched[:-1]
 
     def close(self) -> None:
         self._set_patience(self.PATIENCE_S)
@@ -209,6 +228,6 @@ class SQLiteExporter:
     def discard(self) -> None:
         """Close, and delete this run from the database."""
         with self.conn:
-            for table in ("tracks", "events", "runs"):
+            for table in ("tracks", "events", "watched", "runs"):
                 self.conn.execute(f"DELETE FROM {table} WHERE run_id = ?", (self.run_id,))
         self.conn.close()

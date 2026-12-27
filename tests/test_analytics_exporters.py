@@ -132,12 +132,32 @@ def test_sqlite_tracks_are_written_every_50_frames(database):
     exporter.close()
 
 
+def test_when_there_was_a_picture(database):
+    """The camera is lost for 6 seconds. Then the program crashes."""
+    exporter = SQLiteExporter(database)
+    for seconds in (*range(100, 150), *range(155, 200)):  # one frame a second
+        exporter.write_tracks(FrameContext([], 0, seconds))
+    exporter.write_events([CROSSING])
+    exporter.write_tracks(FrameContext([], 0, 200))
+    assert query(database, "SELECT * FROM watched") == [(1, 100, 149), (1, 155, 199)]
+    exporter.close()
+    assert query(database, "SELECT * FROM watched") == [(1, 100, 149), (1, 155, 200)]
+
+
+def test_clock_is_set_back(database):
+    exporter = SQLiteExporter(database)
+    for seconds in (500, 501, 100, 101, 102):
+        exporter.write_tracks(FrameContext([], 0, seconds))
+    exporter.close()
+    assert query(database, "SELECT since, until FROM watched") == [(500, 501), (100, 102)]
+
+
 def test_discard(database):
     exporter = SQLiteExporter(database)
     exporter.write_tracks(CONTEXT)
     exporter.write_events([CROSSING])
     exporter.discard()
-    for table in ("runs", "tracks", "events"):
+    for table in ("runs", "tracks", "events", "watched"):
         assert query(database, f"SELECT count(*) FROM {table}") == [(0,)]
 
 

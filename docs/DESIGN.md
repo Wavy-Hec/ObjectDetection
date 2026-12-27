@@ -44,6 +44,10 @@ Several things could give one vehicle two numbers, and so two counts:
   the one with the highest total confidence over all frames so far.
 - YOLO draws two boxes on it, one as a car and one as a truck. Only the one with the higher
   confidence is used.
+- The sun is low, and YOLO draws one box around the car and another one around the car and its
+  shadow. These two overlap less, but one lies inside the other. A box like that doesn't start a new
+  vehicle. ([Without this](benchmarks.md#with-a-low-sun), the count for one direction of a highway was 14%
+  too high.) Two cars that already have numbers keep them when one of them drives past the other.
 - It is a bicycle or a motorcycle, and YOLO draws a second box around the rider. The two
   become one box. From far away YOLO often finds only the rider, so a person can turn into a
   bicycle and keep the number. If YOLO misses the rider or the bike for a moment, the other
@@ -61,6 +65,8 @@ What the tracker can't do:
 
 - It goes by position only, not by looks. A vehicle that was hidden for more than 30 frames
   comes back with a new number.
+- A vehicle that is first seen right behind another one gets its number a bit later, when a fifth of its
+  box is outside the other box.
 - The camera has to stand still, unless you use [`--stabilize`](#a-camera-that-moves).
 - Vehicles can be too fast for it. After the first detection their speed isn't known yet, and
   the box still has to overlap the next one. At 25 frames a second this is no problem for
@@ -165,11 +171,11 @@ first and the last place, divided by the time, would be simpler, but
 - When the edge of the picture cuts off a vehicle, the lower edge of its box is no longer where it touches
   the road. Such frames are left out. In a zone that reaches down to the edge, the speeds would be 13% too
   low without this, and not 1%. But a long truck that is filmed from the side may get no speed.
-- A vehicle gets one speed for its whole way through the zone. If it has to wait there, that is less than
-  the length divided by the time. After a stop of 5 seconds in a zone of 40 m, it is 5 km/h instead of 18, and
-  after 8 seconds it is 0.
+- A vehicle gets one speed for its whole way through the zone. If it has to wait in the middle, that is less
+  than the length divided by the time. After a stop of 5 seconds in a zone of 40 m, it is 5 km/h instead of 18,
+  and after 8 seconds it is 0. A short stop near one end is ignored, so there the speed is too high.
 - The average is over all vehicles since the start, and each counts the same. So if a camera runs for days, it
-  hardly shows a jam. The database has the [average for every hour](examples.md#speeds-in-both-directions).
+  hardly shows a jam. A [traffic report](examples.md#traffic-reports) has the average for every 15 minutes.
 
 What can make it wrong:
 
@@ -355,6 +361,36 @@ There is no login.
 - Events are written to disk as they happen.
 - In the SQLite database every row has the `run_id` of its run.
 - Clips are named after the time and the event, and never replace each other.
+
+## Traffic reports
+
+`flowcount-report` (`report.py`) makes a table from the database, with a row for every 15 minutes. That is how
+road agencies want counts, for example [in Iowa](https://iowadot.gov/media/1667/download).
+
+It reads every event once. A crossing adds 1 to cells of its row: the column of its line and direction, the
+column of its type, and the total. The CSV also has a column for each line and type together. A vehicle that leaves a zone with a [speed](#measuring-speeds) adds
+that to the column of the zone. A cell only keeps the sum and how many values are in it, so even a week needs
+little memory. Speeds are shown as the average, and everything else as the sum.
+
+A number of vehicles means little if nobody knows whether the camera was on. So the database also has a
+table `watched`, with a row for each stretch of time with a picture. If none comes for more than 5 seconds, a
+new stretch begins. The report adds them up as "minutes seen". In a test with a recording of a highway, a camera
+was lost for 200 seconds, and later the program was killed and started again 45 seconds later. Between 8:00
+and 8:15, that left 1,804 of 2,467 vehicles, and the report said that it had seen 10.9 of 15 minutes.
+
+What it can't do:
+
+- It doesn't fill gaps. If 5 minutes are missing, so are their vehicles. If there was no picture for a whole row, its
+  cells are empty, because nobody knows how many vehicles came.
+- Its times are those of your computer, not those of the place where the camera is.
+- A vehicle that crosses two lines is in the total twice. If two programs count the same camera at the same time
+  into one database, every vehicle is.
+- Its speeds are averages over the vehicles (the time mean speed). For travel times, engineers need the space
+  mean speed. In free traffic it is about 1% lower, but much lower if there was a jam for a part of the 15
+  minutes.
+- It can only be as good as YOLO. In five minutes of a highway, about 76 of 81 "trucks and buses" were heavy
+  vehicles, and the others were mostly vans. At an intersection, vans and a pickup with a trailer were among
+  them.
 
 ## Tests
 
