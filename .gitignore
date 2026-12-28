@@ -30,6 +30,9 @@ results/
 *.avi
 *.db
 
+# The pictures for scripts/train.py
+/ua_detrac*
+
 # Tools and editors
 .pytest_cache/
 .ruff_cache/

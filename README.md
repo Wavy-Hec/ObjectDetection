@@ -298,6 +298,13 @@ flowcount-report runs/sr57.db --title "State Route 57 in Brea, California" --htm
 
 This is the morning of December 27, 2026, counted with the default model. In the busiest hour, from 10:45 to 11:45, 10,275 vehicles passed. Northbound, they drove 116 km/h on average, and southbound 117. In 72 seconds that were checked by eye, FlowCount missed 8 of 213 vehicles and counted 2 twice.
 
+Caltrans can turn and zoom this camera at any time. One day after this report, the lines still crossed all lanes, but the zones no longer fit the dashes, and the speeds came out about half as high. So look at the picture first. If the zones don't fit, move them in the dashboard and save:
+
+```bash
+flowcount-web --input https://wzmedia.dot.ca.gov/D12/NB57NOTonnerCyn.stream/playlist.m3u8 --live \
+    --layout examples/sr57.yaml
+```
+
 "Minutes seen" says how long there was a picture, so that a lost camera doesn't look like less traffic. The times are those of your computer. On Linux and Mac, you get those of California with `TZ=America/Los_Angeles` in front of the command. With `--csv`, you get the numbers for Excel. There are [more examples](docs/examples.md#traffic-reports), also for videos.
 
 ### See where vehicles spend their time
@@ -383,6 +390,7 @@ YOLO11 finds the vehicles in each frame. A tracker written for this project, bas
 - [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
 - [Every number and rule](docs/rules.md) lists everything that is built in.
 - [Measurements](docs/benchmarks.md) shows how accurate the counts and the speeds are, and how long the computing takes.
+- [Train YOLO11 for traffic cameras](docs/training.md) says how to do that with an NVIDIA card, and what a small trial brought.
 - [If something looks wrong](docs/troubleshooting.md) helps with the usual problems.
 
 ## Development
@@ -396,7 +404,7 @@ mypy flowcount
 
 The tests take about half a minute and don't need YOLO.
 
-Next I'd like to fine-tune YOLO11 on a traffic dataset.
+Next I'd like to [train YOLO11 with pictures from traffic cameras](docs/training.md). In a small trial, it then missed fewer vehicles, but counted a few more by mistake.
 
 ## Credits and license
 

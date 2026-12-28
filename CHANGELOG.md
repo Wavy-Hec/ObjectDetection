@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.9.2 - 2026-12-28
+
+### New
+
+- `scripts/train.py` trains YOLO11 further with pictures from traffic cameras. [This page](docs/training.md)
+  says how long it takes, how to check the result, and what came out of a small trial.
+
+### Changed
+
+- The example of a traffic report says that its camera can be turned and zoomed, and what to do then.
+- The [troubleshooting page](docs/troubleshooting.md#it-is-slow) has the PyTorch command for cards of the RTX 50
+  series.
+
 ## 0.9.1 - 2026-12-27
 
 FlowCount counts the same as before. The code is easier to read.
