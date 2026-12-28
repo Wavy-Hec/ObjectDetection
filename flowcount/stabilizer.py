@@ -181,7 +181,7 @@ def follow(
 
 def pick_points(gray: np.ndarray) -> np.ndarray:
     """The clearest corners in every part of a picture, as rows of x and y."""
-    found = [np.empty((0, 2), np.float32)]
+    found: list[np.ndarray] = [np.empty((0, 2), np.float32)]
     for rows in np.array_split(np.arange(gray.shape[0]), PARTS_DOWN):
         for columns in np.array_split(np.arange(gray.shape[1]), PARTS_ACROSS):
             part = gray[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
