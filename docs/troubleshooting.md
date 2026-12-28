@@ -52,7 +52,13 @@ the wrong version of PyTorch. That is normal on Windows. Remove it, and then use
 pip uninstall -y torch torchvision
 ```
 
-Without such a card, `--detect-every 2` nearly doubles the speed. [benchmarks.md](benchmarks.md) has
+A card of the RTX 50 series needs a PyTorch for CUDA 12.8 or newer, for example:
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu132
+```
+
+Without an NVIDIA card, `--detect-every 2` nearly doubles the speed. [benchmarks.md](benchmarks.md) has
 numbers.
 
 ## `libGL.so.1: cannot open shared object file`
