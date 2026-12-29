@@ -390,7 +390,7 @@ YOLO11 finds the vehicles in each frame. A tracker written for this project, bas
 - [How FlowCount works](docs/DESIGN.md) explains each part and what it can't do.
 - [Every number and rule](docs/rules.md) lists everything that is built in.
 - [Measurements](docs/benchmarks.md) shows how accurate the counts and the speeds are, and how long the computing takes.
-- [Train YOLO11 for traffic cameras](docs/training.md) says how to do that with an NVIDIA card, and what a small trial brought.
+- [Train YOLO11 for traffic cameras](docs/training.md) says how to do that with an NVIDIA card, and how much it helped.
 - [If something looks wrong](docs/troubleshooting.md) helps with the usual problems.
 
 ## Development
@@ -404,7 +404,7 @@ mypy flowcount
 
 The tests take about half a minute and don't need YOLO.
 
-Next I'd like to [train YOLO11 with pictures from traffic cameras](docs/training.md). In a small trial, it then missed fewer vehicles, but counted a few more by mistake.
+I also [trained YOLO11 with pictures from traffic cameras](docs/training.md). YOLO11n then misses 40% fewer vehicles, but counts more by mistake, and YOLO11m doesn't get better.
 
 ## Credits and license
 

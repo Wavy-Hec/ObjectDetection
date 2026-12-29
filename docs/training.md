@@ -9,10 +9,37 @@ A [larger model](benchmarks.md#larger-models) helps, too, and takes no training:
 
 ## Does it help?
 
-In small trials, it did: YOLO missed fewer vehicles, but counted a few more by mistake. I haven't done the
-full training yet.
+It helps the small model, but not the large one. I trained each three times in the same way, but with other
+random numbers, to see how much of a gain is luck. Then I counted in the [labeled
+recordings](benchmarks.md#on-labeled-traffic), which have 2,589 crossings:
 
-For the trials, I trained YOLO11n on a processor with 20 pictures from each of 39 recordings. Then I counted
+| | Missed before | Missed after | Extra before | Extra after |
+|---|---|---|---|---|
+| YOLO11n | 185 | 115, 112, 109 | 23 | 53, 68, 60 |
+| YOLO11m | 57 | 49, 48, 77 | 35 | 63, 54, 59 |
+
+- **YOLO11n misses 40% fewer vehicles.** It also counts more that aren't there, but all its mistakes together
+  still go down from 208 to about 172.
+- **YOLO11m doesn't get better.** Two trainings look like a small gain, and the third is clearly worse. With
+  only one, I would have called it a success.
+- **YOLO11m makes the fewest mistakes without any training,** 92 in total. So use it as it is, or train YOLO11n
+  if YOLO11m is too slow for you.
+
+In the sample clip, all six trained models count every vehicle. The counts before training differ by one from
+those above, because this was on another computer.
+
+Some limits of this comparison:
+
+- The training and the test are from the same dataset, so from the same kind of camera. With other cameras, the
+  gain may be smaller.
+- I chose how to train in small trials that I counted in the same recordings. Part of the gain may come from
+  that.
+- YOLO also finds more if it is less strict, but that isn't enough to explain this. With a confidence of 0.15
+  instead of 0.2, YOLO11n misses 176 without training and counts 31 extra.
+
+## The small trials before that
+
+I trained YOLO11n on a processor with 20 pictures from each of 39 recordings. Then I counted
 in the [labeled recordings](benchmarks.md#on-labeled-traffic), with YOLO on every 3rd picture, and in seven
 clips from other cameras in which I had counted by eye, two of them [in the dark](benchmarks.md#in-the-dark).
 The first number is how many were missed, the second how many were extra:
@@ -54,9 +81,9 @@ use it.
 
 I calculated these times from speeds that [Ultralytics](https://www.ultralytics.com/benchmarks) measured with
 YOLO26, which is about as large. For the RTX 5080, I only found
-[measurements](https://arxiv.org/abs/2612.06804) with YOLO26-seg, which also draws outlines, so YOLO11 is
-probably faster. YOLO also checks itself after every round, which takes some more minutes. The first time, add
-the download and the preparation.
+[measurements](https://arxiv.org/abs/2612.06804) with YOLO26-seg, which also draws outlines. So these times
+are too long: on my RTX 5080, YOLO11n took 6 minutes and YOLO11m took 17, with YOLO's check of itself after
+every round. The first time, add the download and the preparation.
 
 ## How to do it
 
